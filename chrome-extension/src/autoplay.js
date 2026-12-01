@@ -188,6 +188,10 @@
   // host screen a known pair is matched 0.1-0.3 s after it is sent.
   const ANSWER_MS = 3500;
   const MAX_ATTEMPTS = 3;
+  // Host screen: a known pair is never given up (from level 43 every pair is
+  // needed). After MAX_ATTEMPTS unanswered tries it rests this long, then is
+  // tried again.
+  const RETRY_AFTER_MS = 8000;
   const FP_WAIT_MS = 2000; // complementary decks: time to fingerprint shown cards for the pair database
   // The live game ignores guesses of unseen cards from the channel's own
   // account and reveals cards by itself. After this many ignored exploring
@@ -197,7 +201,7 @@
 
   const st = {
     cfg: null, level: '', tried: new Set(), lastSent: 0, lastBusy: 0, busySince: 0, sending: false, backoffUntil: 0, note: '',
-    pending: new Map(), attempts: new Map(), gap: GAP_MIN, ignored: 0, lastProbe: 0, // host screen
+    pending: new Map(), attempts: new Map(), resting: new Map(), gap: GAP_MIN, ignored: 0, lastProbe: 0, // host screen
   };
   loadCfg().then((c) => { st.cfg = c; });
   chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch[KEY]) st.cfg = { ...st.cfg, ...ch[KEY].newValue }; });
@@ -247,7 +251,7 @@
     if (!C.running || !C.grid || C.memory.frozen) return 'Auto-play: waiting for a board';
     const now = Date.now();
     const level = `${C.hostActive ? 'page' : 'image'}:${C.memory.levelId}`;
-    if (level !== st.level) { st.level = level; st.tried.clear(); st.pending.clear(); st.attempts.clear(); st.gap = GAP_MIN; }
+    if (level !== st.level) { st.level = level; st.tried.clear(); st.pending.clear(); st.attempts.clear(); st.resting.clear(); st.gap = GAP_MIN; }
     const last = st.note ? ` (last: ${st.note.replace(/^Auto-play /, '')})` : '';
     const g = C.hostActive ? pickHost(C, now, last) : pickImage(C, now, last, cfg);
     return typeof g === 'string' ? g : send(C, g);
@@ -324,15 +328,25 @@
         st.gap = Math.min(GAP_MAX, st.gap + 500);
         const n = (st.attempts.get(k) || 0) + 1;
         st.attempts.set(k, n);
-        if (n < MAX_ATTEMPTS && p.a.state !== 'matched' && p.b.state !== 'matched') st.tried.delete(k); // send it again
+        console.warn('[Stream Pairs Helper] auto-play: no answer to known pair', p.a.num, p.b.num,
+          `(try ${n}; states ${p.a.state}/${p.b.state}${p.a.moving || p.b.moving ? ', moving' : ''})`);
+        if (p.a.state === 'matched' || p.b.state === 'matched') continue;
+        if (n < MAX_ATTEMPTS) st.tried.delete(k); // send it again
+        else st.resting.set(k, now);           // rest, then try again
       }
+    }
+    for (const [k, since] of st.resting) {
+      if (now - since < RETRY_AFTER_MS) continue;
+      st.resting.delete(k); st.attempts.set(k, 0); st.tried.delete(k);
     }
     if (st.sending) return 'Auto-play: sending…';
     if (now < st.backoffUntil) return `${st.note} · retry in ${Math.ceil((st.backoffUntil - now) / 1000)} s`;
 
     const busy = new Set();
     for (const p of st.pending.values()) { busy.add(p.a); busy.add(p.b); }
-    const ok = (a, b) => a && b && a !== b && a.state !== 'matched' && b.state !== 'matched' &&
+    // Not while a card slides to a new place (later levels move cards): the
+    // game may not take a guess for a moving card.
+    const ok = (a, b) => a && b && a !== b && a.state !== 'matched' && b.state !== 'matched' && !a.moving && !b.moving &&
       !busy.has(a) && !busy.has(b) && !st.tried.has(pairKey(a, b));
     const known = C.result.known.filter((p) => ok(p.a, p.b));
     const queue = known.length ? ` · ${known.length} known pair${known.length > 1 ? 's' : ''} to send` : '';
@@ -342,6 +356,12 @@
       return `Auto-play: next guess in ${Math.ceil(wait / 1000)} s${queue}${last}`;
     }
     if (known.length) return { a: known[0].a, b: known[0].b, known: true };
+    if (st.resting.size) {
+      const next = Math.min(...st.resting.values()) + RETRY_AFTER_MS - now;
+      wake(C, Math.max(200, next));
+      const nextNote = `Auto-play: ${st.resting.size} known pair${st.resting.size > 1 ? 's' : ''} got no answer, trying again in ${Math.max(1, Math.ceil(next / 1000))} s${last}`;
+      if (!C.result.half.length && !C.memory.tiles.some((t) => t.state === 'hidden' && !t.figure)) return nextNote;
+    }
 
     const exploring = [...st.pending.values()].find((p) => !p.known);
     if (exploring) return `Auto-play: waiting for the game to show ${exploring.a.num} and ${exploring.b.num}${last}`;
