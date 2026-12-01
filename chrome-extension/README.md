@@ -68,6 +68,11 @@ face-up. Reading those gives:
 thresholds) don't apply. If the page ever stops matching (a site update), the helper
 falls back to the image pipeline with a drawn area, as on a stream.
 
+**Auto-continue** (popup, Scan section, off by default): on the level-complete screen the
+helper presses the game's Continue button 3 s after it appears, so a run goes on level
+after level with nobody at the host screen. It only presses that button, never the
+lobby's Start or Restart after a game over. Use it on your own host screen only.
+
 **Learning for streams.** Complementary pairs found here are saved to the pair database
 (source `host`), so the image pipeline knows them on streams. Each card's picture
 fingerprint is drawn from the picture file the page shows on that face-up or solved card,

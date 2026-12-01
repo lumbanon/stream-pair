@@ -100,7 +100,7 @@ async function refresh() {
 }
 
 function bindSettings() {
-  const checks = ['autoGrid', 'ocrEnabled', 'recordNonPairs', 'showPanel', 'debug'];
+  const checks = ['autoGrid', 'ocrEnabled', 'recordNonPairs', 'showPanel', 'debug', 'autoContinue'];
   const nums = ['rows', 'cols'];
   const selects = ['mode', 'hashType'];
   const ranges = ['pictureMax', 'hashThreshold', 'histMin'];

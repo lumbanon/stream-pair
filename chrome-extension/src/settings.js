@@ -38,6 +38,7 @@
 
     // UI
     showPanel: true,
+    autoContinue: false,     // host screen: press the game's Continue after each level
     debug: false,
   });
 

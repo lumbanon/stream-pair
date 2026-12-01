@@ -278,6 +278,7 @@
     C.lastSyncAt = now;
     const snap = SP.hostboard.read();
     if (!snap) {
+      const cont = autoContinue(now);
       if (C.hostActive) {
         // Level-complete / menu screen: the board left the page.
         C.hostActive = false;
@@ -286,8 +287,8 @@
         C.summary = { known: [], half: [] };
         overlay.renderTiles([], C.result, {});
       }
-      if (C.hostSeen) {
-        C.status = 'waiting for the next board…';
+      if (C.hostSeen || cont) {
+        C.status = 'waiting for the next board…' + cont;
         renderUI();
         apTick();
       } else if (!C.area) {
@@ -320,6 +321,28 @@
     C.status = `page · ${snap.rows}×${snap.cols} · ${left} left`;
     renderUI();
     apTick();
+  }
+
+  /**
+   * Optional (popup: "Auto-continue"): press the game's Continue button on
+   * the level-complete screen, CONTINUE_AFTER_MS after it appears, so a run
+   * goes on without anyone at the host screen. Only that button (div.interval,
+   * the play icon): never the lobby's Start or the game-over Restart.
+   * Returns a note for the status line.
+   */
+  const CONTINUE_AFTER_MS = 3000;
+  const continued = new WeakSet();
+  let continueBtn = null, continueSeenAt = 0;
+  function autoContinue(now) {
+    if (!C.S.autoContinue) return '';
+    const icon = document.querySelector('div.interval button i.ic_play');
+    const btn = icon && icon.closest('button');
+    if (!btn || btn.disabled) { continueBtn = null; return ''; }
+    if (btn !== continueBtn) { continueBtn = btn; continueSeenAt = now; }
+    const wait = continueSeenAt + CONTINUE_AFTER_MS - now;
+    if (wait > 0) return ` · auto-continue in ${Math.ceil(wait / 1000)} s`;
+    if (!continued.has(btn)) { continued.add(btn); btn.click(); }
+    return ' · continuing…';
   }
 
   /**
