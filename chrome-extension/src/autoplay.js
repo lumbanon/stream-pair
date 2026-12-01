@@ -189,10 +189,15 @@
   const ANSWER_MS = 3500;
   const MAX_ATTEMPTS = 3;
   const FP_WAIT_MS = 2000; // complementary decks: time to fingerprint shown cards for the pair database
+  // The live game ignores guesses of unseen cards from the channel's own
+  // account and reveals cards by itself. After this many ignored exploring
+  // guesses in a row, only one is sent every PROBE_MS (no chat spam).
+  const IGNORED_MAX = 3;
+  const PROBE_MS = 30000;
 
   const st = {
     cfg: null, level: '', tried: new Set(), lastSent: 0, lastBusy: 0, busySince: 0, sending: false, backoffUntil: 0, note: '',
-    pending: new Map(), attempts: new Map(), gap: GAP_MIN, // host screen
+    pending: new Map(), attempts: new Map(), gap: GAP_MIN, ignored: 0, lastProbe: 0, // host screen
   };
   loadCfg().then((c) => { st.cfg = c; });
   chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch[KEY]) st.cfg = { ...st.cfg, ...ch[KEY].newValue }; });
@@ -307,6 +312,7 @@
       if ((fresh(p.a) || fresh(p.b)) && shown(p.a) && shown(p.b)) {
         st.pending.delete(k);
         st.gap = Math.max(GAP_MIN, st.gap - 100);
+        if (!p.known) st.ignored = 0;
       } else if (now - p.sentAt > ANSWER_MS) {
         st.pending.delete(k);
         // Only a lost KNOWN pair means messages are being dropped (pace down,
@@ -314,7 +320,7 @@
         // channel's own account and reveals cards by itself (two every
         // 1.4 s), so an unanswered exploring guess is normal: not resent, and
         // the pace stays.
-        if (!p.known) continue;
+        if (!p.known) { st.ignored++; continue; }
         st.gap = Math.min(GAP_MAX, st.gap + 500);
         const n = (st.attempts.get(k) || 0) + 1;
         st.attempts.set(k, n);
@@ -342,6 +348,9 @@
     const fp = fingerprintWait(C, now);
     if (fp) return `Auto-play: saving the picture of card ${fp.num} for the pair database${last}`;
     const tiles = C.memory.tiles;
+    if (st.ignored >= IGNORED_MAX && now - st.lastProbe < PROBE_MS && !tiles.every((t) => t.state === 'matched')) {
+      return `Auto-play: waiting for the game to reveal cards (it ignored ${st.ignored} guesses of unseen cards)${last}`;
+    }
     const unseen = shuffle(tiles.filter((t) => t.state === 'hidden' && !t.figure));
     const half = C.result.half.map((h) => h.tile);
     for (let i = 0; i < unseen.length; i++) for (let j = i + 1; j < unseen.length; j++) if (ok(unseen[i], unseen[j])) return { a: unseen[i], b: unseen[j], known: false };
@@ -363,7 +372,7 @@
         st.tried.add(k);
         st.lastSent = sentAt;
         st.busySince = 0;
-        if (C.hostActive) st.pending.set(k, { a: g.a, b: g.b, known: g.known, sentAt });
+        if (C.hostActive) { st.pending.set(k, { a: g.a, b: g.b, known: g.known, sentAt }); if (!g.known) st.lastProbe = sentAt; }
         st.note = `Auto-play sent "${text}"${g.known ? ' (known pair)' : ''}`;
       } else if (r && r.retryInMs) {
         st.backoffUntil = Date.now() + r.retryInMs; // just a little early: no pause
