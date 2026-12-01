@@ -40,39 +40,55 @@ Popup buttons: **Show Area** flashes the saved border. **Reset Area** clears it 
 site. **Start/Stop** scanning. **Teach mode**: click two tiles to save them as a pair.
 **Edit numbers**: click a tile to fix its number. **Debug** opens the debug panel.
 
-## Testing on your own host screen (streampairs.com/en/system)
+## Your own host screen (streampairs.com/en/system)
 
-The extension also runs on `https://streampairs.com/*`, so you can host a game and check
-that it works without a stream:
+The extension also runs on `https://streampairs.com/*`, so you can host a game and use
+it without a stream. There the board is **read from the page**, not from pixels:
 
-1. Open `https://streampairs.com/en/system` and start a game, so the board is on screen.
-2. Click the extension icon. This also gives the tab the `activeTab` grant the screenshot
-   capture needs. Then click **Select Board Area** and drag around the cards.
-3. Flip cards from your own chat (or the game's test input) and watch the overlay and
-   panel fill in.
+1. Open `https://streampairs.com/en/system` and start a game.
+2. Click the extension icon, then **Start** (or **Select Board Area**, which now just
+   starts). No area needs to be drawn: the board is found by itself, and the panel
+   header shows `page · 6×9 · N left`.
+3. Flip cards from your own chat and watch the overlay and panel fill in.
 
-How it differs from a stream:
-- The host page draws the board as HTML (cards with a CSS flip), not as a video, so
-  frames come from `captureVisibleTab` at about **2 fps**. That is enough for flips that
-  stay visible for a second or more.
-- The area is stored relative to the **board's container element** (found under your
-  selection), not the window. Scrolling and resizing keep it lined up.
-- If you reload the tab, click the extension icon once more before scanning. The
-  `activeTab` grant does not survive a reload.
-- Keep the floating panel off the board. It is hidden for the instant of each
-  screenshot, which can flicker if it overlaps.
+The host page draws the board as HTML (`src/hostboard.js` has the markup). Each card is
+an element with its number, a `found` class when solved, and a `rotate` class while
+face-up. Reading those gives:
+- **Exact boxes.** The overlay sits on the real card elements and follows them through
+  window resizes, zoom and the game's own scaling. Cards that slide to a new place
+  mid-level are followed too, because cards are tracked by number, not by position.
+- **Exact numbers**, no OCR.
+- **Every flip and match the moment it happens**, with no flip-timing guesswork.
+- **Exact pairs.** The picture of a face-up card is its image file. Identical decks use
+  the same file for both cards. Complementary decks use `<item>-1` and `<item>-2`. Only
+  face-up and solved cards are read, the same cards you can see.
+- **New levels** are detected when the board leaves the page and a new one appears.
+
+**Teach** and **Edit #** are not needed here, and the image settings (grid, OCR,
+thresholds) don't apply. If the page ever stops matching (a site update), the helper
+falls back to the image pipeline with a drawn area, as on a stream.
+
+**Learning for streams.** Complementary pairs found here are saved to the pair database
+(source `host`), so the image pipeline knows them on streams. Saving a pair needs a
+picture fingerprint, so while a complementary card is face-up and its pair isn't saved
+yet, the helper takes a screenshot of the board (`captureVisibleTab`). That needs the
+`activeTab` grant: click the extension icon once on the tab, and again after a reload.
+Identical decks, and pairs already in the database, need no screenshots. Each saved pair
+remembers its deck item, so it isn't fingerprinted again in later games. Delete it in the
+gallery to have it learned again.
 
 ## How it works
 
 | Module | Job |
 |---|---|
 | `src/capture.js` | Finds the largest `<video>`, maps the saved area onto the rendered picture (letterboxing removed), and crops frames by drawing the video into an `OffscreenCanvas`. If the canvas is tainted, it falls back to `chrome.tabs.captureVisibleTab` (cropped in the service worker). |
-| `src/grid.js` | Splits the board into tiles: manual rows × cols, or auto-detection from foreground row/column projections, with an edge-periodicity fallback. |
+| `src/grid.js` | Splits the board into tiles: manual rows × cols, or auto-detection. Auto-detection learns the card lattice from the cards themselves (card size, spacing, rows, cols) at every level, with row/column projections and edge periodicity as fallbacks. |
 | `src/ocr.js` + `offscreen.js` | Binarises each face-down tile and reads its number with the bundled Tesseract.js (digits-only whitelist). Falls back to reading order if OCR fails. |
 | `src/hash.js` | dHash and pHash (64-bit), a 64-bin colour histogram, thumbnails, and per-tile signatures. |
 | `src/memory.js` | Tile state machine `hidden → flipping → revealed → hidden / matched / gone`. Fingerprints an item only after the flip has settled. |
 | `src/learner.js` | Pairs up the two reveals of each guess and stores the outcome in IndexedDB (complement pairs and non-pairs). |
 | `src/matcher.js` | Identical matching (Hamming distance ≤ threshold and similar histograms), complement matching through learned pairs, and greedy assignment. |
+| `src/hostboard.js` | streampairs.com host screen only: reads the board from the page (card boxes, numbers, face-up / solved state, pictures of face-up cards), keeps the level memory by card number, and lists exact pairs. |
 | `src/overlay.js` | Shadow-DOM board layer, floating panel and debug panel. |
 | `src/selector.js` | The drag-to-select border. |
 | `src/content.js` | Controller that wires the modules together. |
@@ -101,10 +117,20 @@ analysed frame by more than `frameDiff`.
   framed differently, for example a face-up card drawn enlarged or caught mid-animation.
   On real Stream Pairs cards, identical items measured 5–29 and different items 42 or
   more. *Hash distance* is only used for pairs saved by older versions of the extension.
-- **Later levels with more, smaller cards:** grids up to 20×20 are detected, and
-  analysis runs at up to 1280 px wide. Tested on boards from 6×9 up to 12×16, with cards
-  down to about 50 px. If later boards are bigger than the first one, draw the board
-  area with some margin: auto-detection handles a margin fine.
+- **Every level has its own layout:** the card count, rows and columns change from
+  level to level, so nothing is fixed in advance. At each level start the grid is learned
+  from the cards: the solid card-shaped blobs are found, the most common blob size is the
+  card size, the card centres are clustered into columns and rows, and a least-squares
+  fit gives the spacing. Each box is then placed on its own card. It does not split the
+  drawn area evenly, so a loose area, or a board that does not fill it, no longer shifts
+  the boxes. Mid-level, a board on a different lattice (seen twice, 4 s apart) starts a
+  new level.
+  Tested on drawn boards in the game's card style, 3×4 up to 10×18, cards from about
+  30 to 110 px, with the area drawn loosely, tightly or cutting into the edge cards,
+  at level start and mid-level, all 252 cases right. The previous projection method got
+  181 of them right.
+  Grids up to 20×20 are detected, and analysis runs at up to 1280 px wide. If later
+  boards are bigger than the first one, draw the board area with some margin.
 - **Complement** (basketball ↔ net): learned from the game itself. Whenever both tiles
   of a guess end up matched (they stay up or are removed) and they look different, the
   pair `{hashA, hashB, thumbA, thumbB, timesSeen}` is saved. When both flip back, they
@@ -165,10 +191,24 @@ level:
 1. A known pair.
 2. Otherwise two never-seen cards, which reveals the most per guess.
 3. Otherwise an unseen card with a half-known one.
-4. Otherwise untried combinations of stuck cards.
+4. Otherwise untried combinations of stuck cards (image mode only).
 
-It waits until the previous guess has flipped back or been matched. When it can't do
-anything more, it tells you to use **Needs teaching**.
+**Pace on the host screen.** A level lasts 110 s, and the game flips the previous guess
+back as soon as the next one arrives, so there is nothing to wait for:
+- Known pairs go out back to back, about every 1.6 s, without waiting for each answer.
+- A guess with unseen cards waits only until the game shows those cards, because they
+  decide the next guess. In complementary decks it also waits up to 2 s for their
+  picture, if that pair isn't in the pair database yet.
+- A guess the game never answers within 6 s (a lost chat message) is sent again, up to
+  3 times, in reversed order (`30 7`), because Twitch can drop a repeated message. Each
+  lost guess slows the pace a little.
+
+The interval setting is not used there. In a simulated 6×9 game this clears the board in
+about 85–90 s.
+
+**Pace in image mode** (no page board): it waits until the previous guess has flipped
+back or been matched, then the interval. When it can't do anything more, it tells you to
+use **Needs teaching**.
 
 ### Setup
 1. Get a Twitch user access token with the scopes `chat:read` and `chat:edit`, the
@@ -182,19 +222,21 @@ anything more, it tells you to use **Needs teaching**.
       (the page itself won't load). Copy the `access_token` value.
 2. In the extension popup, find **Test auto-play**. Paste the token and click **Save
    token**. The popup checks it and shows which channel it will post to.
-3. Tick **Auto-play on my streampairs.com host screen** and set the interval (default 5 s).
-4. Start a game on `streampairs.com/en/system` and start scanning as usual.
+3. Tick **Auto-play on my streampairs.com host screen**. The interval (default 5 s) only
+   matters in image mode.
+4. Start a game on `streampairs.com/en/system` and press **Start** in the popup.
 
 ### If it doesn't type
-- **Keep the game tab visible.** Chrome stops drawing a tab that is minimised, in the
-  background or completely covered by another window, such as a maximised Chatterino. The
-  helper can't see the board then, and says `not watching: tab hidden`. Put Chatterino
-  beside the browser, not on top of it.
-- A card that stays face-up or mid-flip for more than 12 s after a guess no longer blocks
-  auto-play. Auto-play just leaves that card out of its next guesses.
+- **Keep the game tab visible.** The host screen is read from the page, so a covered tab
+  doesn't blind the helper. But Chrome slows timers in background tabs, and screenshots
+  for pair learning need the tab on screen. In image mode a hidden tab stops the helper
+  completely (`not watching: tab hidden`). Put Chatterino beside the browser, not on top
+  of it.
+- Image mode: a card that stays face-up or mid-flip for more than 12 s after a guess no
+  longer blocks auto-play. Auto-play just leaves that card out of its next guesses.
 - The popup shows **Game tab: …**, the latest auto-play status from the game tab, for
-  example `waiting for cards 12, 40 to settle`, `next guess in 3 s`, or an error. The same
-  text appears in the floating panel.
+  example `next guess in 1 s · 4 known pairs to send`, `waiting for the game to show 12
+  and 40`, or an error. The same text appears in the floating panel.
 - **Test chat** connects to your channel's chat and joins it without posting. If it fails,
   the problem is the token or the connection, not the board detection.
 - If the popup says there's no status yet, auto-play isn't running in the game tab. Press
@@ -245,8 +287,9 @@ twitch.tv, youtube.com and kick.com. Two more notes:
 - The board must be visible in the tab. Analysis pauses while the tab is hidden.
 - Reveal timing is guessed from the video. With slow stream latency or heavy
   compression, tune the thresholds above.
-- The grid auto-detector expects a regular grid that stands out from its backdrop. If it
-  guesses wrong, untick **Auto-detect** and set rows × cols.
+- The grid auto-detector expects a regular grid of cards that stand out from their
+  backdrop as separate shapes. If it guesses wrong, press **New level** on a face-down
+  board, or untick **Auto-detect** and set rows × cols.
 
 ## Third-party
 `vendor/tesseract/` contains [Tesseract.js](https://github.com/naptha/tesseract.js) 5.1.1

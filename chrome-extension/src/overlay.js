@@ -291,7 +291,7 @@
         const e = this.tileEls[k];
         const p = pairOf.get(t.i);
         const solved = t.state === 'matched' || t.state === 'gone';
-        const cls = ['tile', p ? 'pair' : stuckSet.has(t.i) ? 'stuck' : halfSet.has(t.i) ? 'half' : t.fp && !solved ? 'seen' : '',
+        const cls = ['tile', p ? 'pair' : stuckSet.has(t.i) ? 'stuck' : halfSet.has(t.i) ? 'half' : (t.fp || t.figure) && !solved ? 'seen' : '',
           solved ? 'solved' : '', ui.selected && ui.selected.includes(t.i) ? 'selected' : ''].join(' ');
         const key = `${cls}|${p ? p.color : ''}|${t.num}|${t.numSource}|${t.thumb ? t.thumb.length : 0}|${t.cell.x},${t.cell.y}`;
         if (key === e.key) return;
@@ -395,7 +395,7 @@
         }
         const d = t.debug;
         const vals = [`${t.num}${t.numSource === 'ocr' ? '' : t.numSource === 'manual' ? ' (m)' : ' (o)'}`, t.state,
-          t.fp ? `${t.fp.dhash} / ${t.fp.phash}` : '—', d.backDiff < 0 ? 'n/a' : d.backDiff.toFixed(1), d.backHist.toFixed(2),
+          t.figure ? `${t.figure}${t.fp ? ' (pic saved)' : ''}` : t.fp ? `${t.fp.dhash} / ${t.fp.phash}` : '—', d.backDiff < 0 ? 'n/a' : d.backDiff.toFixed(1), d.backHist.toFixed(2),
           d.prevDiff >= 255 ? '—' : d.prevDiff.toFixed(1), String(t.stable)];
         vals.forEach((v, j) => { if (row.cells[j].textContent !== v) row.cells[j].textContent = v; });
         row.cells[1].className = `st-${t.state}`;

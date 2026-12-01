@@ -89,7 +89,9 @@ async function refresh() {
     renderPairs(null);
     return;
   }
-  let s = st.running ? `Scanning · ${st.status}` : st.hasArea ? `Area saved for ${st.host}. Press Start.` : `No board area for ${st.host} yet.`;
+  let s = st.running ? `Scanning · ${st.status}`
+    : st.hostSite ? 'Host screen: press Start. The board is read from the page, no area needed.'
+    : st.hasArea ? `Area saved for ${st.host}. Press Start.` : `No board area for ${st.host} yet.`;
   if (st.hasArea && st.area && st.area.anchor === 'video' && !st.hasVideo) s += ' (video not found)';
   setStatus(s + (st.info ? ` · ${st.info}` : ''));
   $('teach').classList.toggle('on', st.interactive === 'teach');

@@ -3,7 +3,9 @@
 //
 // Area format (saved per site): { anchor: 'video' | 'element' | 'viewport', x, y, w, h }
 // ('element' areas also carry { selector, loose } to find the board container
-// again on pages that draw the board as HTML, like the streampairs.com host screen.)
+// again on pages that draw the board as HTML.) The streampairs.com host screen
+// uses an in-memory { anchor: 'host', getRect } area: the board element that
+// hostboard.js found, never saved.
 // where x/y/w/h are fractions of the *rendered video picture* (the video
 // content box, letterboxing removed) or of the viewport when no video was
 // found. Because the picture box is recomputed every frame, the area keeps
@@ -118,6 +120,11 @@
       const v = findVideo();
       if (v) return { rect: videoContentRect(v), video: v };
       return null;
+    }
+    if (anchor === 'host') {
+      // streampairs.com host screen: the board element found by hostboard.js.
+      const r = area.getRect && area.getRect();
+      return r && r.width && r.height ? { rect: r, video: null } : null;
     }
     if (anchor === 'element') {
       const el = resolveElement(area);
@@ -270,7 +277,8 @@
       ctx.drawImage(v, sx, sy, sw, sh, 0, 0, dw, dh);
       const imageData = ctx.getImageData(0, 0, dw, dh);
       this.source = 'video';
-      return { imageData, canvas: this.canvas, width: dw, height: dh, source: 'video', t: Date.now() };
+      const t = Date.now();
+      return { imageData, canvas: this.canvas, width: dw, height: dh, source: 'video', t, requestedAt: t };
     }
 
     /**
@@ -283,6 +291,7 @@
       const r = areaViewportRect(area);
       if (!r || r.width < 4 || r.height < 4) return null;
       if (this.o.beforeTabCapture) await this.o.beforeTabCapture();
+      const requestedAt = Date.now(); // the screenshot shows the page no earlier than this
       let res;
       try {
         res = await chrome.runtime.sendMessage({
@@ -299,7 +308,7 @@
       const ctx = this.ensureCanvas(res.w, res.h);
       ctx.putImageData(imageData, 0, 0);
       this.source = 'tab';
-      return { imageData, canvas: this.canvas, width: res.w, height: res.h, source: 'tab', t: Date.now() };
+      return { imageData, canvas: this.canvas, width: res.w, height: res.h, source: 'tab', t: Date.now(), requestedAt };
     }
   }
 

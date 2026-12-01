@@ -107,7 +107,7 @@
       const from = sender && sender.tab && sender.tab.url ? new URL(sender.tab.url).hostname : '';
       if (!/(^|\.)streampairs\.com$/.test(from)) return { ok: false, error: 'Auto-play only works from the streampairs.com host screen.' };
       const wait = lastSentAt + MIN_GAP_MS - Date.now();
-      if (wait > 0) return { ok: false, error: 'Too soon after the previous message.' };
+      if (wait > 0) return { ok: false, error: 'Too soon after the previous message.', retryInMs: wait };
       await connect(cleanToken(cfg.token), cfg.login);
       if (!ws || ws.readyState !== WebSocket.OPEN) return { ok: false, error: 'Twitch chat connection dropped, retrying.' };
       ws.send(`PRIVMSG #${cfg.login} :${text}`);
@@ -173,7 +173,27 @@
   if (!isContent) return;
   const onHostScreen = /(^|\.)streampairs\.com$/.test(location.hostname);
 
-  const st = { cfg: null, level: -1, tried: new Set(), lastSent: 0, lastBusy: 0, busySince: 0, sending: false, backoffUntil: 0, note: '' };
+  // Host screen (board read from the page, see hostboard.js). The page shows
+  // every reveal and match the moment it happens, and the game flips the
+  // previous guess back as soon as the next one arrives. So:
+  //  - known pairs go out back to back, without waiting for each answer;
+  //  - an exploring guess (cards not seen yet) waits for its answer, because
+  //    what those cards show decides the next guess;
+  //  - a guess the game never answered (chat message lost) is sent again,
+  //    reversed ("b a", Twitch can drop a repeated message), and the pace
+  //    slows down a little each time that happens.
+  const GAP_MIN = MIN_GAP_MS + 100; // the worker enforces MIN_GAP_MS; it measures from an earlier moment
+  const GAP_MAX = 5000;
+  // No reveal or match this long after sending = not answered. On the live
+  // host screen a known pair is matched 0.1-0.3 s after it is sent.
+  const ANSWER_MS = 3500;
+  const MAX_ATTEMPTS = 3;
+  const FP_WAIT_MS = 2000; // complementary decks: time to fingerprint shown cards for the pair database
+
+  const st = {
+    cfg: null, level: '', tried: new Set(), lastSent: 0, lastBusy: 0, busySince: 0, sending: false, backoffUntil: 0, note: '',
+    pending: new Map(), attempts: new Map(), gap: GAP_MIN, // host screen
+  };
   loadCfg().then((c) => { st.cfg = c; });
   chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch[KEY]) st.cfg = { ...st.cfg, ...ch[KEY].newValue }; });
 
@@ -221,9 +241,19 @@
     if (!onHostScreen) return 'Auto-play: only on the streampairs.com host screen';
     if (!C.running || !C.grid || C.memory.frozen) return 'Auto-play: waiting for a board';
     const now = Date.now();
-    if (C.memory.levelId !== st.level) { st.level = C.memory.levelId; st.tried.clear(); }
+    const level = `${C.hostActive ? 'page' : 'image'}:${C.memory.levelId}`;
+    if (level !== st.level) { st.level = level; st.tried.clear(); st.pending.clear(); st.attempts.clear(); st.gap = GAP_MIN; }
     const last = st.note ? ` (last: ${st.note.replace(/^Auto-play /, '')})` : '';
-    // Let the previous guess finish: nothing face-up or flipping, then a short pause.
+    const g = C.hostActive ? pickHost(C, now, last) : pickImage(C, now, last, cfg);
+    return typeof g === 'string' ? g : send(C, g);
+  }
+
+  /**
+   * Board from pixels (no page board found): let the previous guess finish
+   * (nothing face-up or flipping), then one guess per interval.
+   * Returns a guess { a, b, known } or a status string.
+   */
+  function pickImage(C, now, last, cfg) {
     const busy = C.memory.tiles.filter((t) => t.state === 'flipping' || t.state === 'revealed');
     if (busy.length) st.busySince = st.busySince || now;
     else if (st.busySince) { st.busySince = 0; st.lastBusy = now; }
@@ -242,21 +272,107 @@
         ? 'Auto-play stuck: teach the cards under "Needs teaching"'
         : 'Auto-play: nothing left to try in this level';
     }
-    const text = `${g[0].num} ${g[1].num}`;
+    return { a: g[0], b: g[1], known: false };
+  }
+
+  /** Run again exactly when the next guess is due, not on the next page poll. */
+  let wakeTimer = null;
+  function wake(C, ms) {
+    if (!C.apTick) return;
+    clearTimeout(wakeTimer);
+    wakeTimer = setTimeout(() => { wakeTimer = null; C.apTick(); }, Math.max(0, ms) + 5);
+  }
+
+  /**
+   * Complementary deck: a card just shown still waits for its picture
+   * fingerprint, and its pair is not in the pair database yet.
+   */
+  function fingerprintWait(C, now) {
+    if (!C.needsPicture || C.captureOk === false || document.visibilityState !== 'visible') return null;
+    return C.memory.tiles.find((t) => C.needsPicture(t) && now - t.revealedAt < FP_WAIT_MS) || null;
+  }
+
+  /**
+   * Board read from the page. Returns a guess { a, b, known } or a status string.
+   *  1. known pairs, back to back
+   *  2. otherwise, once the previous exploring guess has been answered:
+   *     two never-seen cards, else a never-seen card with a half-known one
+   */
+  function pickHost(C, now, last) {
+    for (const [k, p] of st.pending) {
+      // Answered: a card turned up (or was solved) after we sent, and the other
+      // is up too. A card that was already face-up stays up without a new flip.
+      const fresh = (t) => t.state === 'matched' || t.revealedAt >= p.sentAt;
+      const shown = (t) => fresh(t) || t.state !== 'hidden';
+      if ((fresh(p.a) || fresh(p.b)) && shown(p.a) && shown(p.b)) {
+        st.pending.delete(k);
+        st.gap = Math.max(GAP_MIN, st.gap - 100);
+      } else if (now - p.sentAt > ANSWER_MS) {
+        st.pending.delete(k);
+        // Only a lost KNOWN pair means messages are being dropped (pace down,
+        // send it again). The live game ignores wrong guesses from the
+        // channel's own account and reveals cards by itself (two every
+        // 1.4 s), so an unanswered exploring guess is normal: not resent, and
+        // the pace stays.
+        if (!p.known) continue;
+        st.gap = Math.min(GAP_MAX, st.gap + 500);
+        const n = (st.attempts.get(k) || 0) + 1;
+        st.attempts.set(k, n);
+        if (n < MAX_ATTEMPTS && p.a.state !== 'matched' && p.b.state !== 'matched') st.tried.delete(k); // send it again
+      }
+    }
+    if (st.sending) return 'Auto-play: sending…';
+    if (now < st.backoffUntil) return `${st.note} · retry in ${Math.ceil((st.backoffUntil - now) / 1000)} s`;
+
+    const busy = new Set();
+    for (const p of st.pending.values()) { busy.add(p.a); busy.add(p.b); }
+    const ok = (a, b) => a && b && a !== b && a.state !== 'matched' && b.state !== 'matched' &&
+      !busy.has(a) && !busy.has(b) && !st.tried.has(pairKey(a, b));
+    const known = C.result.known.filter((p) => ok(p.a, p.b));
+    const queue = known.length ? ` · ${known.length} known pair${known.length > 1 ? 's' : ''} to send` : '';
+    const wait = st.lastSent + st.gap - now;
+    if (wait > 0) {
+      wake(C, wait);
+      return `Auto-play: next guess in ${Math.ceil(wait / 1000)} s${queue}${last}`;
+    }
+    if (known.length) return { a: known[0].a, b: known[0].b, known: true };
+
+    const exploring = [...st.pending.values()].find((p) => !p.known);
+    if (exploring) return `Auto-play: waiting for the game to show ${exploring.a.num} and ${exploring.b.num}${last}`;
+    const fp = fingerprintWait(C, now);
+    if (fp) return `Auto-play: saving the picture of card ${fp.num} for the pair database${last}`;
+    const tiles = C.memory.tiles;
+    const unseen = shuffle(tiles.filter((t) => t.state === 'hidden' && !t.figure));
+    const half = C.result.half.map((h) => h.tile);
+    for (let i = 0; i < unseen.length; i++) for (let j = i + 1; j < unseen.length; j++) if (ok(unseen[i], unseen[j])) return { a: unseen[i], b: unseen[j], known: false };
+    for (const u of unseen) for (const h of half) if (ok(u, h)) return { a: u, b: h, known: false };
+    if (st.pending.size) return `Auto-play: waiting for the game to answer${last}`;
+    return tiles.every((t) => t.state === 'matched') ? 'Auto-play: board cleared' : 'Auto-play: nothing left to try in this level';
+  }
+
+  async function send(C, g) {
+    const k = pairKey(g.a, g.b);
+    // A resend goes out reversed: Twitch may drop a message identical to the previous one.
+    const text = (st.attempts.get(k) || 0) % 2 ? `${g.b.num} ${g.a.num}` : `${g.a.num} ${g.b.num}`;
+    const pause = C.hostActive ? 4000 : 15000;
     st.sending = true;
     try {
       const r = await chrome.runtime.sendMessage({ type: 'autoplay:say', text });
       if (r && r.ok) {
-        st.tried.add(pairKey(g[0], g[1]));
-        st.lastSent = Date.now();
+        const sentAt = Date.now();
+        st.tried.add(k);
+        st.lastSent = sentAt;
         st.busySince = 0;
-        st.note = `Auto-play sent "${text}"`;
+        if (C.hostActive) st.pending.set(k, { a: g.a, b: g.b, known: g.known, sentAt });
+        st.note = `Auto-play sent "${text}"${g.known ? ' (known pair)' : ''}`;
+      } else if (r && r.retryInMs) {
+        st.backoffUntil = Date.now() + r.retryInMs; // just a little early: no pause
       } else {
-        st.backoffUntil = Date.now() + 15000;
+        st.backoffUntil = Date.now() + pause;
         st.note = `Auto-play paused: ${(r && r.error) || 'send failed'}`;
       }
     } catch (e) {
-      st.backoffUntil = Date.now() + 15000;
+      st.backoffUntil = Date.now() + pause;
       st.note = `Auto-play paused: ${String((e && e.message) || e)}`;
     } finally {
       st.sending = false;

@@ -50,6 +50,7 @@
         "src/memory.js",
         "src/learner.js",
         "src/matcher.js",
+        "src/hostboard.js",
         "src/overlay.js",
         "src/selector.js",
         "src/autoplay.js",

@@ -196,9 +196,218 @@
     return score - 0.6 * periodic;
   }
 
+  // ---------------------------------------------------------- card lattice
+  //
+  // Every level has its own card count, rows and columns, and a stream shows
+  // the board at its own scale, so nothing about the layout can be fixed in
+  // advance. What does not change is that the cards sit on a regular lattice:
+  // one card size, one spacing. So the lattice is learned from the cards
+  // themselves each time a level starts:
+  //
+  //  1. mask = pixels that differ from the backdrop colour, or (when the
+  //     area is drawn tight and the backdrop shows only in thin gaps) pixels
+  //     close to the card face colour
+  //  2. connected blobs of the mask; a card is a solid, roughly square blob
+  //  3. the most common blob size is the card size (a stray blob such as a
+  //     logo, or two cards joined by a shadow, does not change it)
+  //  4. card centres cluster into columns (and rows); the spacing between
+  //     neighbouring clusters is the pitch, and a least-squares fit of
+  //     centre = origin + index * pitch gives sub-pixel origin and pitch
+  //  5. cells = card-sized boxes at every lattice point, so each box hugs its
+  //     card. Splitting the drawn area evenly (the projection method below)
+  //     shifts every box when the area is drawn loosely or the board does
+  //     not fill it.
+
+  /** Connected blobs (4-neighbour) of a 0/1 mask: [{ x0, x1, y0, y1, n }], x1/y1 exclusive. */
+  function blobs(mask, nx, ny) {
+    const seen = new Uint8Array(nx * ny);
+    const stack = new Int32Array(nx * ny);
+    const out = [];
+    for (let i = 0; i < nx * ny; i++) {
+      if (!mask[i] || seen[i]) continue;
+      let sp = 0, n = 0, x0 = nx, x1 = 0, y0 = ny, y1 = 0;
+      stack[sp++] = i; seen[i] = 1;
+      while (sp) {
+        const p = stack[--sp];
+        const x = p % nx, y = (p - x) / nx;
+        n++;
+        if (x < x0) x0 = x; if (x >= x1) x1 = x + 1;
+        if (y < y0) y0 = y; if (y >= y1) y1 = y + 1;
+        if (x > 0 && mask[p - 1] && !seen[p - 1]) { seen[p - 1] = 1; stack[sp++] = p - 1; }
+        if (x < nx - 1 && mask[p + 1] && !seen[p + 1]) { seen[p + 1] = 1; stack[sp++] = p + 1; }
+        if (y > 0 && mask[p - nx] && !seen[p - nx]) { seen[p - nx] = 1; stack[sp++] = p - nx; }
+        if (y < ny - 1 && mask[p + nx] && !seen[p + nx]) { seen[p + nx] = 1; stack[sp++] = p + nx; }
+      }
+      out.push({ x0, x1, y0, y1, n, w: x1 - x0, h: y1 - y0 });
+    }
+    return out;
+  }
+
+  /** Group sorted 1-D positions closer than `tol`: [{ c: mean, n }]. */
+  function clusters(values, tol) {
+    const out = [];
+    for (const x of values.slice().sort((a, b) => a - b)) {
+      const g = out[out.length - 1];
+      if (g && x - g.last <= tol) { g.sum += x; g.n++; g.last = x; } else out.push({ sum: x, n: 1, last: x });
+    }
+    return out.map((g) => ({ c: g.sum / g.n, n: g.n }));
+  }
+
+  /**
+   * Fit centre = a + index * b to the card centres along one axis.
+   * Returns { a, b, count } or null when they are not evenly spaced.
+   */
+  function fitAxis(centres, size) {
+    let cl = clusters(centres, size * 0.35);
+    if (!cl.length) return null;
+    const maxN = Math.max(...cl.map((g) => g.n));
+    cl = cl.filter((g) => g.n >= 0.25 * maxN); // a lone stray blob next to full columns
+    for (let attempt = 0; attempt < 4 && cl.length >= 2; attempt++) {
+      const xs = cl.map((g) => g.c);
+      const d = xs.slice(1).map((x, k) => x - xs[k]);
+      const dmin = Math.min(...d);
+      if (dmin < size * 0.9) { // closer than one card: not two columns, drop the weaker one
+        const k = d.indexOf(dmin);
+        cl.splice(cl[k].n < cl[k + 1].n ? k : k + 1, 1);
+        continue;
+      }
+      const p0 = percentile(d.filter((x) => x < dmin * 1.5), 0.5) || dmin;
+      const idx = xs.map((x) => Math.round((x - xs[0]) / p0));
+      let sw = 0, si = 0, sx = 0, sii = 0, six = 0;
+      cl.forEach((g, k) => { sw += g.n; si += g.n * idx[k]; sx += g.n * g.c; sii += g.n * idx[k] * idx[k]; six += g.n * idx[k] * g.c; });
+      const den = sw * sii - si * si;
+      const b = den > 0 ? (sw * six - si * sx) / den : p0;
+      const a = (sx - b * si) / sw;
+      const res = cl.map((g, k) => Math.abs(g.c - (a + b * idx[k])));
+      const worst = res.indexOf(Math.max(...res));
+      if (res[worst] > 0.15 * b) { cl.splice(worst, 1); continue; }
+      const count = idx[idx.length - 1] + 1;
+      if (b < size * 0.95 || b > size * 2.5 || count < 2 || count > MAX_CELLS) return null;
+      return { a, b, count };
+    }
+    return null;
+  }
+
+  /**
+   * Learn the card lattice for one colour guess: `color` is the backdrop
+   * (cards = pixels that differ from it) or, with `inside`, the card face
+   * (cards = pixels close to it).
+   * Returns { colSegs, rowSegs, fill, found, support, card: [w, h] } in fractions, or null.
+   */
+  function latticeFromCards(img, color, inside, s, nx, ny) {
+    const { data, width: W } = img;
+    const mask = new Uint8Array(nx * ny);
+    for (let yi = 0; yi < ny; yi++) for (let xi = 0; xi < nx; xi++) {
+      const k = (yi * s * W + xi * s) * 4;
+      const d = Math.abs(data[k] - color[0]) + Math.abs(data[k + 1] - color[1]) + Math.abs(data[k + 2] - color[2]);
+      mask[yi * nx + xi] = (d > 60) !== inside ? 1 : 0;
+    }
+    const all = blobs(mask, nx, ny);
+    const solid = all.filter((b) => b.w >= 4 && b.h >= 4 && b.n >= 0.45 * b.w * b.h && b.w < 2 * b.h && b.h < 2 * b.w);
+    if (solid.length < 4) return null;
+    const alike = (p, q) => Math.abs(p.w - q.w) <= 0.2 * Math.max(p.w, q.w) && Math.abs(p.h - q.h) <= 0.2 * Math.max(p.h, q.h);
+    let ref = null, refN = 0;
+    for (const p of solid) {
+      let n = 0;
+      for (const q of solid) if (alike(p, q)) n++;
+      if (n > refN) { refN = n; ref = p; }
+    }
+    if (refN < 4) return null;
+    const group = solid.filter((q) => alike(ref, q));
+    const cw = percentile(group.map((q) => q.w), 0.5), ch = percentile(group.map((q) => q.h), 0.5);
+
+    // Card-sized blobs, including cards cut by the edge of the drawn area:
+    // their uncut side is still the card's real edge, so the centre is known.
+    const near = (v, size, cut) => Math.abs(v - size) <= 0.2 * size || (cut && v >= 0.35 * size && v < 1.2 * size);
+    const cards = [];
+    for (const b of all) {
+      const cutL = b.x0 === 0, cutR = b.x1 === nx, cutT = b.y0 === 0, cutB = b.y1 === ny;
+      if (!near(b.w, cw, cutL !== cutR) || !near(b.h, ch, cutT !== cutB) || b.n < 0.45 * b.w * b.h) continue;
+      cards.push({
+        cx: cutL && !cutR ? b.x1 - cw / 2 : cutR && !cutL ? b.x0 + cw / 2 : (b.x0 + b.x1) / 2,
+        cy: cutT && !cutB ? b.y1 - ch / 2 : cutB && !cutT ? b.y0 + ch / 2 : (b.y0 + b.y1) / 2,
+      });
+    }
+    const fx = fitAxis(cards.map((c) => c.cx), cw);
+    const fy = fitAxis(cards.map((c) => c.cy), ch);
+    if (!fx || !fy) return null;
+
+    // How many lattice points actually hold a card (all of them at level start).
+    const filled = new Set();
+    for (const c of cards) {
+      const i = Math.round((c.cx - fx.a) / fx.b), j = Math.round((c.cy - fy.a) / fy.b);
+      if (i < 0 || j < 0 || i >= fx.count || j >= fy.count) continue;
+      if (Math.abs(c.cx - fx.a - i * fx.b) < 0.25 * fx.b && Math.abs(c.cy - fy.a - j * fy.b) < 0.25 * fy.b) filled.add(j * fx.count + i);
+    }
+    const seg = (f, size, n) => Array.from({ length: f.count }, (_, i) => {
+      const c = f.a + i * f.b;
+      return [Math.max(0, (c - size / 2) / n), Math.min(1, (c + size / 2) / n)];
+    });
+    // Cards fill most of their lattice step (the gutters are thin). Blobs
+    // that fill little of it are something smaller on a regular grid, such
+    // as the printed numbers when the card colour was taken as backdrop.
+    const fill = Math.min(1, cw / fx.b) * Math.min(1, ch / fy.b);
+    return {
+      colSegs: seg(fx, cw, nx), rowSegs: seg(fy, ch, ny), fill,
+      found: filled.size, support: filled.size / (fx.count * fy.count), card: [cw * s, ch * s],
+    };
+  }
+
+  /** Backdrop colour = per-channel median of the pixels between and around the cells. */
+  function gutterColor(img, colSegs, rowSegs) {
+    const { data, width: W, height: H } = img;
+    const inSeg = (v, segs) => segs.some(([a, b]) => v >= a && v < b);
+    const step = Math.max(1, Math.floor(Math.sqrt((W * H) / 6000)));
+    const rs = [], gs = [], bs = [];
+    for (let y = 0; y < H; y += step) for (let x = 0; x < W; x += step) {
+      if (inSeg(x / W, colSegs) && inSeg(y / H, rowSegs)) continue;
+      const k = (y * W + x) * 4;
+      rs.push(data[k]); gs.push(data[k + 1]); bs.push(data[k + 2]);
+    }
+    return rs.length ? [percentile(rs, 0.5), percentile(gs, 0.5), percentile(bs, 0.5)] : null;
+  }
+
+  /**
+   * The most common colours of the crop (16 levels per channel, ~4000
+   * sampled pixels), most common first. The backdrop is one large flat area,
+   * so it is among them even when face-up pictures and dimmed solved cards
+   * pull an average (dominantColors) away from it.
+   */
+  function commonColors(img, count) {
+    const { data, width: W, height: H } = img;
+    const step = Math.max(1, Math.floor(Math.sqrt((W * H) / 4000)));
+    const bins = new Map();
+    for (let y = 0; y < H; y += step) for (let x = 0; x < W; x += step) {
+      const k = (y * W + x) * 4;
+      const key = ((data[k] >> 4) << 8) | ((data[k + 1] >> 4) << 4) | (data[k + 2] >> 4);
+      let b = bins.get(key);
+      if (!b) bins.set(key, (b = [0, 0, 0, 0]));
+      b[0] += data[k]; b[1] += data[k + 1]; b[2] += data[k + 2]; b[3]++;
+    }
+    return [...bins.values()].sort((p, q) => q[3] - p[3]).slice(0, count).map((b) => [b[0] / b[3], b[1] / b[3], b[2] / b[3]]);
+  }
+
+  /**
+   * True when grid `b` lies on grid `a`: every cell of `b` sits on a cell of
+   * `a` of the same size. A grid read mid-level can miss a few cards (dark
+   * face-up pictures), which is not a new layout.
+   */
+  function sameLayout(a, b) {
+    if (!a || !b || !a.cells.length || !b.cells.length) return false;
+    return b.cells.every((q) => {
+      const qx = q.x + q.w / 2, qy = q.y + q.h / 2;
+      return a.cells.some((p) => Math.abs(p.x + p.w / 2 - qx) < 0.3 * p.w && Math.abs(p.y + p.h / 2 - qy) < 0.3 * p.h &&
+        Math.abs(p.w - q.w) < 0.25 * p.w && Math.abs(p.h - q.h) < 0.25 * p.h);
+    });
+  }
+
   /**
    * Auto-detect the tile grid from an ImageData of the board crop.
    *
+   * 0. Card lattice (latticeFromCards), learned from the cards themselves.
+   *    Used when at least 60% of its lattice points hold a card. The steps
+   *    below are the fallback for boards whose cards do not stand out from
+   *    the backdrop as separate blobs.
    * 1. Background candidates: the colour of a ring just inside the crop edge,
    *    plus the two dominant colours of the crop. The ring alone is NOT
    *    enough: when the border is drawn tightly around the tiles, the ring
@@ -243,6 +452,27 @@
 
     const candidates = [estimateBackground(img), ...dominantColors(img)]
       .filter((c, i, arr) => arr.findIndex((o) => SP.hash.colorDist(o, c) < 30) === i);
+
+    // 0. The card lattice, when the cards can be told apart. Every colour
+    //    guess is tried as backdrop and as card face; the best lattice finds
+    //    the most cards, weighted by how much of their lattice step they fill.
+    const colours = [...candidates, ...commonColors(img, 3)]
+      .filter((c, i, arr) => arr.findIndex((o) => SP.hash.colorDist(o, c) < 30) === i);
+    let lat = null;
+    for (const colour of colours) for (const inside of [false, true]) {
+      const L = latticeFromCards(img, colour, inside, s, nx, ny);
+      if (!L || L.support < 0.6) continue;
+      L.score = L.found * L.fill;
+      if (!lat || L.score > lat.score) lat = L;
+    }
+    if (lat) {
+      const bg = gutterColor(img, lat.colSegs, lat.rowSegs) || estimateBackground(img);
+      return {
+        rows: lat.rowSegs.length, cols: lat.colSegs.length, source: 'auto-cards',
+        cells: makeCells(lat.colSegs, lat.rowSegs), bg: bg.map((v) => Math.round(v)),
+        score: Math.round(lat.support * 100) / 100, card: lat.card.map((v) => Math.round(v)),
+      };
+    }
 
     let best = null;
     for (const bg of candidates) {
@@ -294,5 +524,5 @@
     };
   }
 
-  SP.grid = { uniform, detect, estimateBackground, cellToPx };
+  SP.grid = { uniform, detect, estimateBackground, cellToPx, sameLayout };
 })();

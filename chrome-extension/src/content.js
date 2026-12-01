@@ -18,13 +18,23 @@
 
   const host = location.hostname.replace(/^www\./, '');
   const AREA_KEY = `area:${host}`;
+  // The streampairs.com host screen draws the board as HTML: read it from the
+  // page (hostboard.js) instead of analysing pixels.
+  const onHostSite = /(^|\.)streampairs\.com$/.test(host);
 
   const C = {
     S: { ...SP.DEFAULT_SETTINGS },
     area: null,
     running: false,
     grid: null,
-    memory: new SP.LevelMemory(),
+    pixMem: new SP.LevelMemory(),  // image pipeline (streams)
+    hostMem: new SP.HostMemory(),  // board read from the page (host screen)
+    hostActive: false,             // a board is on the page right now and drives everything
+    hostSeen: false,               // a page board was found in this session: image pipeline off
+    lastSyncAt: 0,
+    captureOk: null,               // host screen: last screenshot worked (null = not tried yet)
+    captureNote: '',
+    get memory() { return this.hostActive ? this.hostMem : this.pixMem; },
     learner: new SP.Learner(),
     lastMini: null,
     lastFrame: null,
@@ -52,6 +62,7 @@
     C.running = false;
     C.rafOn = false;
     capturer.stop();
+    hostStop();
     overlay.destroy();
     window.removeEventListener('stream-pairs-helper:shutdown', shutdown);
   }
@@ -71,11 +82,21 @@
   });
 
   const capturer = new SP.capture.Capturer({
-    getArea: () => C.area,
+    // Host screen: screenshots only while a complementary card waits for its
+    // picture fingerprint (pair database); none at all otherwise.
+    getArea: () => (hostMode() ? (hostNeedsFrames() ? HOST_AREA : null) : C.area),
     getFps: () => C.S.fps,
     onFrame: (f) => onFrame(f),
     onError: (e) => {
       const msg = String((e && e.message) || e);
+      if (hostMode()) {
+        // Not fatal here: the board comes from the page. Only pair learning needs screenshots.
+        C.captureOk = false;
+        C.captureNote = /activeTab|permission|Cannot access/i.test(msg)
+          ? 'Pair learning needs screenshots: click the extension icon once on this tab.'
+          : `Screenshots failing (${msg.slice(0, 50)}), pair learning paused.`;
+        return;
+      }
       if (msg !== C.lastError) {
         C.lastError = msg;
         console.warn('[Stream Pairs Helper]', msg);
@@ -98,6 +119,12 @@
   async function onFrame(frame) {
     C.lastError = '';
     C.lastFrameAt = Date.now();
+    if (hostMode()) {
+      C.captureOk = true;
+      C.captureNote = '';
+      if (C.hostActive) hostFingerprints(frame);
+      return;
+    }
     // Cheap change test on a 40x24 miniature against the last PROCESSED frame,
     // so slow drifts still accumulate into a change eventually.
     const mini = SP.capture.miniature(frame.imageData);
@@ -128,12 +155,18 @@
       recompute(); // matches only change when a tile changes state
     }
 
-    // Layout change check (auto grid only): a different tile count, seen twice.
+    // Layout change check (auto grid only): cards on a different lattice, seen
+    // twice (each level has its own card count and layout). A lattice that
+    // lies on the current one is the same board with a few cards not picked
+    // up (dark face-up pictures). Once the grid was learned from the cards,
+    // only another card lattice counts: face-up pictures mid-level can fool
+    // the fallback methods.
     if (changed && C.S.autoGrid && t - C.lastLayoutCheck > 4000) {
       C.lastLayoutCheck = t;
       const g = SP.grid.detect(frame.imageData);
       const anyGone = C.memory.tiles.some((x) => x.state === 'gone');
-      const differs = g && (g.rows !== C.grid.rows || g.cols !== C.grid.cols);
+      const trusted = g && (g.source === 'auto-cards' || C.grid.source !== 'auto-cards');
+      const differs = trusted && !SP.grid.sameLayout(C.grid, g);
       if (differs && (!anyGone || g.cells.length > C.grid.cells.length)) {
         if (++C.layoutVotes >= 2) { waitForBoard('new layout detected'); return; }
       } else C.layoutVotes = 0;
@@ -148,7 +181,8 @@
   // Watchdog: no frames means the helper is blind (tab hidden/covered,
   // capture failing). Say so in the panel instead of a frozen status.
   setInterval(() => {
-    if (C.dead || !C.running || Date.now() - (C.lastFrameAt || 0) < 3000) return;
+    // Host screen: the page itself is read, frames are optional.
+    if (C.dead || !C.running || hostMode() || Date.now() - (C.lastFrameAt || 0) < 3000) return;
     const hidden = document.visibilityState !== 'visible';
     const why = hidden
       ? 'the game tab is hidden or fully covered by another window. Keep it visible (e.g. Chatterino beside it, not on top).'
@@ -163,6 +197,159 @@
   function apTick() {
     if (!SP.autoplay || !SP.autoplay.tick) return;
     SP.autoplay.tick(C).then((note) => { if (note !== C.apNote) { C.apNote = note; renderUI(); } });
+  }
+  C.apTick = apTick; // AUTOPLAY-TEST: lets auto-play wake itself when the next guess is due
+
+  // ------------------------------------------------- host screen (page board)
+  // On streampairs.com the board is read from the page (hostboard.js): exact
+  // card boxes and numbers, every flip and match the moment it happens, and
+  // cards are followed when they move. No area, grid detection or OCR.
+  // Screenshots are only used to fingerprint complementary cards for the pair
+  // database (which the image pipeline uses on streams).
+
+  const HOST_AREA = { anchor: 'host', x: 0, y: 0, w: 1, h: 1, getRect: () => C.hostMem.matrixRect() };
+  const FLIP_MS = 900; // the game's card flip takes 0.8 s
+  let hostTimer = null, hostObs = null, hostObsTarget = null, hostQueued = false;
+
+  function hostMode() { return onHostSite && C.hostSeen; }
+
+  /** "deck/item" keys of the pairs already learned on the host screen (pair database). */
+  let dbKeysFor = null, dbKeys = new Set();
+  function learnedHostKeys() {
+    if (dbKeysFor !== C.learner.pairs) {
+      dbKeysFor = C.learner.pairs;
+      dbKeys = new Set(C.learner.pairs.map((e) => e.hostKey).filter(Boolean));
+    }
+    return dbKeys;
+  }
+
+  /**
+   * A face-up card of a complementary deck whose pair is not in the pair
+   * database yet: worth a screenshot to fingerprint it.
+   */
+  function needsPicture(t) {
+    return C.hostActive && C.hostMem.complementDeck && t.state === 'revealed' && !!t.figure && !t.fp &&
+      !learnedHostKeys().has(SP.hostboard.hostKey(t));
+  }
+  C.needsPicture = needsPicture; // auto-play gives these cards a moment before the next guess
+
+  function hostNeedsFrames() {
+    return C.hostActive && C.hostMem.tiles.some(needsPicture);
+  }
+
+  function hostStart() {
+    if (!onHostSite || hostTimer) return;
+    hostTimer = setInterval(hostSync, 200);
+    hostSync();
+  }
+
+  function hostStop() {
+    clearInterval(hostTimer);
+    hostTimer = null;
+    if (hostObs) hostObs.disconnect();
+    hostObsTarget = null;
+  }
+
+  /**
+   * React to page changes right away (a flip can be on screen for well under
+   * a second), at most every 50 ms: found cards play an animation that
+   * mutates the board many times a second.
+   */
+  function queueHostSync() {
+    if (hostQueued) return;
+    hostQueued = true;
+    const wait = 50 - (Date.now() - C.lastSyncAt);
+    const run = () => { hostQueued = false; hostSync(); };
+    if (wait <= 0) queueMicrotask(run); else setTimeout(run, wait);
+  }
+
+  function watchBoard(matrix) {
+    if (hostObsTarget === matrix) return;
+    if (!hostObs) hostObs = new MutationObserver(queueHostSync);
+    hostObs.disconnect();
+    hostObs.observe(matrix, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'style'] });
+    hostObsTarget = matrix;
+  }
+
+  function hostSync() {
+    if (C.dead || !C.running || !onHostSite) return;
+    const now = Date.now();
+    C.lastSyncAt = now;
+    const snap = SP.hostboard.read();
+    if (!snap) {
+      if (C.hostActive) {
+        // Level-complete / menu screen: the board left the page.
+        C.hostActive = false;
+        C.grid = null;
+        C.result = { known: [], half: [] };
+        C.summary = { known: [], half: [] };
+        overlay.renderTiles([], C.result, {});
+      }
+      if (C.hostSeen) {
+        C.status = 'waiting for the next board…';
+        renderUI();
+        apTick();
+      } else if (!C.area) {
+        C.status = 'waiting for the game board…';
+        C.info = 'Start a game on this page. The board is read from the page, no area needed.';
+        renderUI();
+      }
+      return;
+    }
+    if (!C.hostSeen) {
+      C.hostSeen = true;
+      C.lastMini = null; // the image pipeline is off from now on
+    }
+    C.hostActive = true;
+    watchBoard(snap.matrix);
+    const m = C.hostMem;
+    const { events, newLevel, reason } = m.sync(snap, now);
+    if (newLevel) {
+      C.learner.resetLevel();
+      C.selected = [];
+      C.interactive = null;
+      C.info = 'Host screen: cards, numbers and pictures are read from the page.';
+      overlay.toast(`New level (${reason}): ${snap.rows}×${snap.cols} board read from the page`);
+    }
+    C.grid = m.grid;
+    overlay.place(m.matrixRect()); // also kept in place every animation frame (rafLoop)
+    if (newLevel || events.length) recompute();
+    const left = m.tiles.filter((t) => t.state !== 'matched').length;
+    C.status = `page · ${snap.rows}×${snap.cols} · ${left} left`;
+    renderUI();
+    apTick();
+  }
+
+  /**
+   * Fingerprint face-up cards of a complementary deck from a screenshot of
+   * the board, the same way the image pipeline fingerprints cards on a
+   * stream, so the pairs saved here are recognised there.
+   */
+  function hostFingerprints(frame) {
+    const m = C.hostMem;
+    let added = 0;
+    for (const t of m.tiles) {
+      if (!needsPicture(t) || t.moving) continue;
+      // Face-up since before the screenshot was taken, with the flip finished.
+      if (frame.requestedAt - t.revealedAt < FLIP_MS) continue;
+      const r = SP.grid.cellToPx(t.cell, frame.width, frame.height, C.S.insetFrac);
+      t.fp = SP.hash.fingerprint(frame.imageData, r);
+      t.pixThumb = SP.hash.thumbnail(frame.canvas, r, 48);
+      added++;
+    }
+    if (added) hostLearn();
+  }
+
+  /** Save complementary pairs (both cards fingerprinted) to the pair database. */
+  function hostLearn() {
+    const m = C.hostMem;
+    for (const [a, b, key] of SP.hostboard.learnablePairs(m)) {
+      if (m.learnedKeys.has(key)) continue;
+      m.learnedKeys.add(key);
+      if (learnedHostKeys().has(key)) continue; // already in the database from an earlier game
+      C.learner.save('pairs', { i: a.i, fp: a.fp, thumb: a.pixThumb }, { i: b.i, fp: b.fp, thumb: b.pixThumb }, 'host', { hostKey: key })
+        .then(() => renderUI());
+    }
   }
 
   /** Forget the current board and wait until a new face-down board is visible. */
@@ -253,24 +440,34 @@
 
   function recompute() {
     if (!C.grid) { C.result = { known: [], half: [] }; C.summary = { known: [], half: [] }; return; }
+    if (C.hostActive) {
+      C.result = SP.hostboard.findPairs(C.hostMem);
+      C.summary = SP.matcher.summarize(C.result);
+      return;
+    }
     C.result = SP.matcher.findPairs(C.memory.rememberedTiles(),
       { pairs: C.learner.pairs, nonPairs: C.learner.nonPairs, levelIdentical: C.learner.stats.identical > 0 }, C.S, C.memory.tiles);
     C.summary = SP.matcher.summarize(C.result);
   }
 
   function renderUI(frame) {
+    const learnNote = C.hostActive && C.hostMem.complementDeck ? C.captureNote : '';
     overlay.renderPanel({
       status: C.status, running: C.running, mode: C.S.mode, interactive: C.interactive,
-      debug: C.S.debug, info: [C.info, C.apNote].filter(Boolean).join(' · '), // apNote: AUTOPLAY-TEST
+      debug: C.S.debug, info: [C.info, learnNote, C.apNote].filter(Boolean).join(' · '), // apNote: AUTOPLAY-TEST
       summary: C.summary, selected: C.selected,
     });
     if (C.grid) overlay.renderTiles(C.memory.tiles, C.result, { interactive: !!C.interactive, selected: C.selected });
     if (C.S.debug && C.grid) {
       const m = C.memory;
-      overlay.renderDebug(m.tiles, frame || C.lastFrame, C.S,
-        `grid ${C.grid.rows}×${C.grid.cols} (${C.grid.source}) · bg rgb(${(m.bg || []).map((v) => v | 0).join(',')}) · ` +
-        `capture: ${capturer.source || '-'}${capturer.videoTainted ? ' (video tainted)' : ''} · learned pairs ${C.learner.pairs.length}` +
-        ` · this level: ${C.learner.stats.identical} identical / ${C.learner.stats.complement} complement matches`);
+      const info = C.hostActive
+        ? `board read from the page ${C.grid.rows}×${C.grid.cols} · deck ${m.identicalDeck ? 'identical' : m.complementDeck ? 'complementary' : 'not known yet'}` +
+          ` · screenshots ${C.captureOk === false ? 'blocked' : C.captureOk ? 'ok' : 'not needed yet'}` +
+          ` · pairs saved this level ${m.learnedKeys.size} · learned pairs ${C.learner.pairs.length}`
+        : `grid ${C.grid.rows}×${C.grid.cols} (${C.grid.source}) · bg rgb(${(m.bg || []).map((v) => v | 0).join(',')}) · ` +
+          `capture: ${capturer.source || '-'}${capturer.videoTainted ? ' (video tainted)' : ''} · learned pairs ${C.learner.pairs.length}` +
+          ` · this level: ${C.learner.stats.identical} identical / ${C.learner.stats.complement} complement matches`;
+      overlay.renderDebug(m.tiles, frame || C.lastFrame, C.S, info);
     }
   }
 
@@ -293,7 +490,13 @@
         if (C.info.startsWith('Old extension copy')) { C.info = ''; renderUI(); }
       }
     }
-    overlay.place(SP.capture.areaViewportRect(C.area));
+    if (hostMode()) {
+      // Cards slide to new places now and then: follow them smoothly.
+      if (C.hostActive && C.hostMem.anyMoving && C.hostMem.refreshCells()) {
+        overlay.renderTiles(C.hostMem.tiles, C.result, { interactive: false, selected: [] });
+      }
+      overlay.place(C.hostActive ? C.hostMem.matrixRect() : null);
+    } else overlay.place(SP.capture.areaViewportRect(C.area));
     requestAnimationFrame(rafLoop);
   }
   function ensureRaf() { if (!C.rafOn) { C.rafOn = true; requestAnimationFrame(rafLoop); } }
@@ -301,7 +504,8 @@
   // ---------------------------------------------------------------- actions
 
   function start() {
-    if (!C.area) { overlay.toast('Select the board area first'); return false; }
+    // The host screen needs no area: the board is found on the page.
+    if (!C.area && !onHostSite) { overlay.toast('Select the board area first'); return false; }
     C.running = true;
     C.lastFrameAt = Date.now(); // grace period for the watchdog
     overlay.setPanelVisible(C.S.showPanel);
@@ -309,16 +513,23 @@
     ensureRaf();
     capturer.start();
     setStatus('starting…');
+    hostStart();
     return true;
   }
 
   function stop() {
     C.running = false;
     capturer.stop();
+    hostStop();
     setStatus('stopped');
   }
 
   function newLevel() {
+    if (hostMode()) {
+      C.hostMem.forceReset = true;
+      if (!C.running) start(); else hostSync();
+      return;
+    }
     C.grid = null; // next frame calls tryStartLevel()
     C.forceStart = true;
     C.lastMini = null;
@@ -327,6 +538,11 @@
 
   async function selectArea() {
     overlay.ensure();
+    if (onHostSite && SP.hostboard.read()) {
+      overlay.toast('Board found on the page: no area needed. Scanning started.', 3500);
+      start();
+      return;
+    }
     const r = await SP.selectArea(overlay.root);
     if (!r) { overlay.toast('Selection cancelled'); return; }
     C.area = SP.capture.rectToArea(r);
@@ -338,7 +554,7 @@
   }
 
   function showArea(ms = 3000) {
-    if (!C.area) { overlay.toast('No board area saved for this site'); return; }
+    if (!C.area && !C.hostActive) { overlay.toast('No board area saved for this site'); return; }
     ensureRaf();
     overlay.showArea(true);
     clearTimeout(C.areaTimer);
@@ -374,6 +590,7 @@
     if (name === 'toggleRun') C.running ? stop() : start();
     else if (name === 'newLevel') newLevel();
     else if (name === 'teach' || name === 'edit') {
+      if (C.hostActive) { overlay.toast('Not needed here: numbers and pairs are read from the page.'); return; }
       C.interactive = C.interactive === name ? null : name;
       C.selected = [];
       if (C.interactive === 'teach') overlay.toast('Teach: click the two tiles of a pair (they must be face-up or remembered)');
@@ -427,16 +644,19 @@
         case 'ping': return { ok: true };
         case 'getStatus': return {
           host, hasArea: !!C.area, area: C.area, running: C.running, status: C.status, info: C.info,
+          hostSite: onHostSite, hostMode: C.hostActive,
           grid: C.grid ? { rows: C.grid.rows, cols: C.grid.cols, source: C.grid.source } : null,
           summary: C.summary, interactive: C.interactive, hasVideo: !!SP.capture.findVideo(),
         };
         case 'selectArea': selectArea(); return { ok: true };
-        case 'showArea': showArea(); return { ok: !!C.area };
+        case 'showArea': showArea(); return { ok: !!C.area || C.hostActive };
         case 'resetArea': await resetArea(); return { ok: true };
         case 'start': return { ok: start() };
         case 'stop': stop(); return { ok: true };
         case 'newLevel': newLevel(); return { ok: true };
-        case 'regrid': C.grid = null; C.forceStart = true; return { ok: true };
+        case 'regrid':
+          if (hostMode()) { C.hostMem.forceReset = true; hostSync(); } else { C.grid = null; C.forceStart = true; }
+          return { ok: true };
         case 'action': onAction(msg.name); return { ok: true };
         default: return { error: 'unknown message' };
       }

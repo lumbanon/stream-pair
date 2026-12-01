@@ -7,7 +7,8 @@
 //    two tiles of each guess, and reports outcomes to the service worker.
 //
 // Entry shape: { id, a: {dhash, phash, hist, thumb}, b: {...}, timesSeen,
-//                source: 'auto' | 'teach' | 'import', created, updated }
+//                source: 'auto' | 'teach' | 'import' | 'host', created, updated,
+//                hostKey?: 'deck/item' (learned on the streampairs.com host screen) }
 // Pairs are symmetric: (a,b) and (b,a) are the same entry.
 (() => {
   const SP = (globalThis.SP = globalThis.SP || {});
@@ -76,10 +77,13 @@
         if (entry.source === 'teach') hit.source = 'teach';
         hit.a.thumb = hit.a.thumb || entry.a.thumb;
         hit.b.thumb = hit.b.thumb || entry.b.thumb;
+        if (entry.hostKey && !hit.hostKey) hit.hostKey = entry.hostKey;
         await this.tx(store, 'readwrite', (s) => req(s.put(hit)));
         return { id: hit.id, merged: true };
       }
       const rec = { a: entry.a, b: entry.b, timesSeen: entry.timesSeen || 1, source: entry.source || 'auto', created: entry.created || now, updated: now };
+      // Pairs learned on the streampairs.com host screen remember which deck item they are ("deck/item").
+      if (entry.hostKey) rec.hostKey = entry.hostKey;
       const id = await this.tx(store, 'readwrite', (s) => req(s.add(rec)));
       return { id, merged: false };
     }
@@ -219,8 +223,8 @@
       }
     }
 
-    async save(store, tA, tB, source) {
-      const entry = { a: side(tA.fp, tA.thumb), b: side(tB.fp, tB.thumb), source };
+    async save(store, tA, tB, source, extra = {}) {
+      const entry = { a: side(tA.fp, tA.thumb), b: side(tB.fp, tB.thumb), source, ...extra };
       try {
         const r = await chrome.runtime.sendMessage({ type: 'db:add', store, entry });
         if (r && r.id != null && store === 'pairs' && source === 'auto') {
