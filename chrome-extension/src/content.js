@@ -228,7 +228,8 @@
    * database yet: worth a screenshot to fingerprint it.
    */
   function needsPicture(t) {
-    return C.hostActive && C.hostMem.complementDeck && t.state === 'revealed' && !!t.figure && !t.fp &&
+    // Only when the picture file could not be drawn (hostPictures).
+    return C.hostActive && C.hostMem.complementDeck && t.state === 'revealed' && !!t.figure && !t.fp && t.picFailed &&
       !learnedHostKeys().has(SP.hostboard.hostKey(t));
   }
   C.needsPicture = needsPicture; // auto-play gives these cards a moment before the next guess
@@ -314,6 +315,7 @@
     C.grid = m.grid;
     overlay.place(m.matrixRect()); // also kept in place every animation frame (rafLoop)
     if (newLevel || events.length) recompute();
+    hostPictures();
     const left = m.tiles.filter((t) => t.state !== 'matched').length;
     C.status = `page · ${snap.rows}×${snap.cols} · ${left} left`;
     renderUI();
@@ -321,9 +323,60 @@
   }
 
   /**
-   * Fingerprint face-up cards of a complementary deck from a screenshot of
-   * the board, the same way the image pipeline fingerprints cards on a
-   * stream, so the pairs saved here are recognised there.
+   * Fingerprint the cards of a complementary deck for the pair database,
+   * from the picture file the page shows on each face-up or solved card,
+   * drawn the way the game draws it (cover, rounded corners, backdrop).
+   * Measured against screenshots of rendered cards: same picture 3-6 apart
+   * (also after a blur like a stream's), different pictures 35 or more, so
+   * pairs saved this way are recognised on streams. Unlike a screenshot it
+   * works the moment a card is shown, even when auto-play solves the pair
+   * at once or the game flips the card back 1.4 s later.
+   */
+  const pictureFiles = new Map(); // url -> Promise<HTMLImageElement|null>
+  function loadPicture(url) {
+    if (!pictureFiles.has(url)) {
+      pictureFiles.set(url, new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => resolve(null);
+        img.src = url;
+      }));
+    }
+    return pictureFiles.get(url);
+  }
+
+  function hostPictures() {
+    const m = C.hostMem;
+    if (!m.complementDeck) return;
+    for (const t of m.tiles) {
+      if (!t.thumb || !t.figure || t.fp || t.picPending || t.picFailed) continue; // t.thumb = picture file URL
+      const key = SP.hostboard.hostKey(t);
+      if (m.learnedKeys.has(key) || learnedHostKeys().has(key)) continue;
+      t.picPending = true;
+      loadPicture(t.thumb).then((img) => {
+        t.picPending = false;
+        if (C.hostMem !== m || !m.tiles.includes(t) || t.fp) return;
+        try {
+          if (!img) throw new Error('picture did not load');
+          const r = t.el.getBoundingClientRect();
+          const cv = SP.hostboard.cardCanvas(img, r.width, r.height, SP.hostboard.backdropOf(t.el));
+          const px = SP.grid.cellToPx({ x: 0, y: 0, w: 1, h: 1 }, cv.width, cv.height, C.S.insetFrac);
+          t.fp = SP.hash.fingerprint(cv.getContext('2d').getImageData(0, 0, cv.width, cv.height), px);
+          t.pixThumb = SP.hash.thumbnail(cv, px, 48);
+        } catch (e) {
+          t.picFailed = true; // fall back to a screenshot while it is face-up (hostFingerprints)
+          return;
+        }
+        hostLearn();
+        renderUI();
+      });
+    }
+  }
+
+  /**
+   * Fallback when a picture file cannot be drawn: fingerprint the face-up
+   * card from a screenshot of the board, the way the image pipeline does on
+   * a stream.
    */
   function hostFingerprints(frame) {
     const m = C.hostMem;

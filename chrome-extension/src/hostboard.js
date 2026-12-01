@@ -279,6 +279,42 @@
     return out;
   }
 
-  SP.hostboard = { read, findPairs, learnablePairs, stem, hostKey };
+  /**
+   * Draw a card's picture the way the game shows it: the picture file
+   * scaled to cover a w x h card (background-size: cover, centred), with the
+   * card's rounded corners, over `backdrop` where the file is transparent.
+   * Returns the canvas.
+   */
+  function cardCanvas(img, w, h, backdrop) {
+    const W = Math.max(32, Math.round(w)), H = Math.max(32, Math.round(h));
+    const cv = document.createElement('canvas');
+    cv.width = W; cv.height = H;
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = `rgb(${backdrop.join(',')})`;
+    ctx.fillRect(0, 0, W, H);
+    const iw = img.naturalWidth || W, ih = img.naturalHeight || H;
+    const k = Math.max(W / iw, H / ih);
+    const dw = iw * k, dh = ih * k;
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(0, 0, W, H, (14 / 55) * W);
+    ctx.clip();
+    ctx.drawImage(img, (W - dw) / 2, (H - dh) / 2, dw, dh);
+    ctx.restore();
+    return cv;
+  }
+
+  /** Background colour behind a card (first opaque ancestor background), as [r, g, b]. */
+  function backdropOf(el) {
+    for (let e = el && el.parentElement; e; e = e.parentElement) {
+      const m = /rgba?\(([^)]+)\)/.exec(getComputedStyle(e).backgroundColor || '');
+      if (!m) continue;
+      const v = m[1].split(',').map((x) => parseFloat(x));
+      if (v.length < 4 || v[3] > 0.5) return v.slice(0, 3);
+    }
+    return [30, 33, 65]; // the game's navy backdrop
+  }
+
+  SP.hostboard = { read, findPairs, learnablePairs, stem, hostKey, cardCanvas, backdropOf };
   SP.HostMemory = HostMemory;
 })();

@@ -69,13 +69,19 @@ thresholds) don't apply. If the page ever stops matching (a site update), the he
 falls back to the image pipeline with a drawn area, as on a stream.
 
 **Learning for streams.** Complementary pairs found here are saved to the pair database
-(source `host`), so the image pipeline knows them on streams. Saving a pair needs a
-picture fingerprint, so while a complementary card is face-up and its pair isn't saved
-yet, the helper takes a screenshot of the board (`captureVisibleTab`). That needs the
-`activeTab` grant: click the extension icon once on the tab, and again after a reload.
-Identical decks, and pairs already in the database, need no screenshots. Each saved pair
-remembers its deck item, so it isn't fingerprinted again in later games. Delete it in the
-gallery to have it learned again.
+(source `host`), so the image pipeline knows them on streams. Each card's picture
+fingerprint is drawn from the picture file the page shows on that face-up or solved card,
+scaled and rounded the way the game draws it. It's taken the moment the card is shown,
+so a pair is saved even when auto-play solves it at once, or the game flips the card back
+1.4 s later. A screenshot could miss those cards: on a live complementary level, the
+screenshot method saved 18 of 52 pairs.
+Against screenshots of rendered cards, the same picture measured 3 to 6 apart, including
+after a stream-like blur, and different pictures 35 or more apart (the match limit is 34).
+So pairs saved this way are recognised on streams.
+A screenshot of the board (`captureVisibleTab`, which needs the `activeTab` grant) is
+only a fallback, for a picture file that cannot be drawn. Each saved pair remembers its
+deck item, so it isn't learned again in later games. Delete it in the gallery to have it
+learned again.
 
 ## How it works
 
