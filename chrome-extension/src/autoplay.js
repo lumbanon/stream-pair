@@ -13,7 +13,7 @@
 //  - the token is validated with Twitch; we only ever JOIN and post to the
 //    token owner's own channel, never any other
 //  - only messages of the form "<number> <number>" can be sent
-//  - at least 1.5 s between messages, whatever the interval setting
+//  - at least 0.9 s between messages, whatever the interval setting
 //
 // One file, three contexts:
 //  - service worker (importScripts): Twitch chat connection + token check
@@ -26,7 +26,11 @@
   const KEY = 'autoplay';
   const NOTE_KEY = 'autoplayNote'; // last status from the game tab, shown in the popup
   const GUESS_RE = /^\d{1,3} \d{1,3}$/;
-  const MIN_GAP_MS = 1500;
+  // Twitch allows the broadcaster 100 messages per 30 s in their own channel
+  // (the only channel this posts to): 0.9 s apart is about a third of that.
+  // From level 43 every pair is needed, and 1.5 s apart could not send them
+  // all before the time ran out.
+  const MIN_GAP_MS = 900;
   // Cards that stay "face-up / flipping" this long after the last guess no
   // longer block auto-play (a solved card drawn differently, a misread tile).
   const BUSY_MAX_MS = 12000;

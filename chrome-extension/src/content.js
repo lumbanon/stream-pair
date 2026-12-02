@@ -761,10 +761,66 @@
 
   window.addEventListener('stream-pairs-helper:shutdown', shutdown);
 
+  // ------------------------------------------------------------ developer bridge
+  // Unpacked (developer) installs only, on the host screen only: a test driver
+  // running in the page can reload the extension and start or stop scanning
+  // without the toolbar popup. The page dispatches
+  //   new CustomEvent('stream-pairs-helper:dev', { detail: '{"cmd":"reload"}' })
+  // and gets the answer as a JSON string in 'stream-pairs-helper:dev-reply'.
+  // Store installs (which have an update_url) never listen.
+  const DEV_RESUME_KEY = 'devResumeAt';
+  const devBuild = (() => { try { return !('update_url' in chrome.runtime.getManifest()); } catch (e) { return false; } })();
+  if (devBuild && onHostSite) {
+    const reply = (o) => window.dispatchEvent(new CustomEvent('stream-pairs-helper:dev-reply', { detail: JSON.stringify(o) }));
+    const onDev = async (e) => {
+      if (C.dead || !alive()) return;
+      let m = {};
+      try { m = JSON.parse(String(e.detail || '{}')); } catch (err) { return; }
+      try {
+        switch (m.cmd) {
+          case 'reload':
+            await chrome.storage.local.set({ [DEV_RESUME_KEY]: C.running ? Date.now() : 0 });
+            reply({ ok: true, reloading: true });
+            chrome.runtime.sendMessage({ type: 'dev:reload' }).catch(() => {});
+            return;
+          case 'start': reply({ ok: start() }); return;
+          case 'stop': stop(); reply({ ok: true }); return;
+          case 'settings': {
+            const patch = {};
+            for (const [k, v] of Object.entries(m.patch || {})) if (k in SP.DEFAULT_SETTINGS) patch[k] = v;
+            reply({ ok: true, settings: await SP.saveSettings(patch) });
+            return;
+          }
+          case 'status': {
+            const m = C.hostMem;
+            const figs = m.tiles.filter((t) => t.figure && t.state !== 'matched').map((t) => t.figure);
+            const memory = {
+              level: m.levelId, tiles: m.tiles.length, identical: m.identicalDeck, complement: m.complementDeck,
+              seen: m.tiles.filter((t) => t.figure).length, matched: m.tiles.filter((t) => t.state === 'matched').length,
+              faceUp: m.tiles.filter((t) => t.state === 'revealed').length, moving: m.tiles.filter((t) => t.moving).length,
+              known: C.result.known.length, half: C.result.half.length, dupFigures: figs.length - new Set(figs).size,
+              sample: figs.slice(0, 6),
+            };
+            reply({ ok: true, running: C.running, hostMode: C.hostActive, status: C.status, info: C.info, pairs: C.learner.pairs.length, memory, settings: C.S });
+            return;
+          }
+          default: reply({ ok: false, error: 'unknown command' });
+        }
+      } catch (err) { reply({ ok: false, error: String(err) }); }
+    };
+    window.addEventListener('stream-pairs-helper:dev', onDev);
+    window.addEventListener('stream-pairs-helper:shutdown', () => window.removeEventListener('stream-pairs-helper:dev', onDev));
+  }
+
   (async () => {
     C.S = await SP.loadSettings();
-    const st = await chrome.storage.local.get(AREA_KEY);
+    const st = await chrome.storage.local.get([AREA_KEY, DEV_RESUME_KEY]);
     C.area = st[AREA_KEY] || null;
     await C.learner.refresh();
+    // Scanning was running when the developer bridge reloaded the extension: carry on.
+    if (devBuild && onHostSite && st[DEV_RESUME_KEY] && Date.now() - st[DEV_RESUME_KEY] < 60000) {
+      await chrome.storage.local.remove(DEV_RESUME_KEY);
+      if (!C.dead && !C.running) start();
+    }
   })();
 })();

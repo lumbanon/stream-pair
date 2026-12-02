@@ -101,6 +101,43 @@ async function handle(msg, sender) {
   }
 }
 
+// ------------------------------------------------------------ reload & re-inject
+
+// Unpacked (developer) installs only: the host screen's developer bridge in
+// content.js can ask for an extension reload.
+const DEV_BUILD = !('update_url' in chrome.runtime.getManifest());
+const HOST_PAGES = ['https://streampairs.com/*', 'https://*.streampairs.com/*'];
+
+chrome.runtime.onMessage.addListener((msg, sender) => {
+  if (!msg || msg.type !== 'dev:reload' || !DEV_BUILD) return false;
+  const from = sender && sender.tab && sender.tab.url ? new URL(sender.tab.url).hostname : '';
+  if (/(^|\.)streampairs\.com$/.test(from)) setTimeout(() => chrome.runtime.reload(), 100);
+  return false;
+});
+
+// After an install, update or reload, Chrome does not put the content scripts
+// back into tabs that are already open: inject them into open host screens so
+// the game keeps going without refreshing the page (and losing the level).
+// The old copy's modules are dropped first: each file skips loading when its
+// module already exists, and the old ones would otherwise stay in use.
+chrome.runtime.onInstalled.addListener(async () => {
+  try {
+    const tabs = await chrome.tabs.query({ url: HOST_PAGES });
+    for (const tab of tabs) {
+      const target = { tabId: tab.id };
+      chrome.scripting.executeScript({
+        target,
+        func: () => {
+          window.dispatchEvent(new CustomEvent('stream-pairs-helper:shutdown'));
+          try { delete globalThis.SP; } catch (e) { globalThis.SP = undefined; }
+        },
+      })
+        .then(() => chrome.scripting.executeScript({ target, files: SP.CONTENT_FILES }))
+        .catch(() => {});
+    }
+  } catch (e) { /* no matching tabs or no access */ }
+});
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || msg.target === 'offscreen' || msg.to === 'content') return false;
   const known = ['captureCrop', 'ocr', 'db:all', 'db:count', 'db:add', 'db:unlearn', 'db:remove'];
