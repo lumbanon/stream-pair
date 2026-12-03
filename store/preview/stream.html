@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Preview: a stream with the helper running</title>
+  <!-- Store screenshot 1. A made-up streaming page with a placeholder board;
+       the marks and the floating panel are drawn by the extension's real overlay code. -->
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; width: 1280px; height: 800px; overflow: hidden; background: #0e0e10; color: #efeff1;
+      font: 14px/1.4 "Segoe UI", system-ui, sans-serif; }
+    .bar { height: 50px; display: flex; align-items: center; gap: 16px; padding: 0 16px; background: #18181b;
+      border-bottom: 1px solid #26262c; }
+    .logo { font-weight: 800; font-size: 18px; color: #c9c9d1; letter-spacing: .02em; }
+    .search { margin: 0 auto; width: 380px; height: 34px; border-radius: 6px; background: #26262c; color: #8b8b96;
+      display: flex; align-items: center; padding: 0 12px; font-size: 13px; }
+    .ext { width: 28px; height: 28px; border-radius: 6px; background: #26262c url(/chrome-extension/icons/icon32.png) center/20px no-repeat; }
+    .main { display: flex; height: 750px; }
+    .left { width: 900px; padding: 0; }
+    .video { position: relative; width: 900px; height: 506px; background: radial-gradient(ellipse at 50% 35%, #3c2a7a, #160f33 75%);
+      overflow: hidden; }
+    .game-title { position: absolute; left: 0; right: 0; top: 22px; text-align: center; font-weight: 800; font-size: 22px;
+      letter-spacing: .06em; color: #fff; text-shadow: 0 2px 8px rgba(0,0,0,.5); }
+    .game-sub { position: absolute; left: 0; right: 0; top: 54px; text-align: center; color: #c4b9ff; font-size: 13px; }
+    #board { position: absolute; left: 142px; top: 112px; width: 616px; height: 304px; }
+    .c { position: absolute; width: 70px; height: 70px; border-radius: 10px; display: flex; align-items: center;
+      justify-content: center; font: 800 24px/1 "Segoe UI", sans-serif; color: #fff;
+      background: linear-gradient(160deg, #6b4dff, #4a2fd1); box-shadow: 0 3px 0 #2c1b86, 0 6px 14px rgba(0,0,0,.35); }
+    .c.up { background: #fff; color: #222; font-size: 40px; }
+    .c.done { opacity: .28; }
+    .hud { position: absolute; left: 24px; right: 24px; bottom: 18px; display: flex; justify-content: space-between;
+      color: #d9d2ff; font-weight: 600; }
+    .meta { padding: 14px 18px; display: flex; gap: 14px; align-items: center; }
+    .avatar { width: 54px; height: 54px; border-radius: 50%; background: linear-gradient(135deg, #22d3ee, #f472b6); }
+    .meta h1 { margin: 0; font-size: 18px; }
+    .meta p { margin: 2px 0 0; color: #adadb8; }
+    .live { background: #e91916; color: #fff; font-weight: 700; font-size: 12px; padding: 2px 6px; border-radius: 4px; margin-left: 8px; }
+    .chat { width: 380px; border-left: 1px solid #26262c; background: #18181b; display: flex; flex-direction: column; }
+    .chat h2 { margin: 0; padding: 12px 16px; font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: #adadb8;
+      border-bottom: 1px solid #26262c; text-align: center; }
+    .msgs { flex: 1; padding: 10px 14px; display: flex; flex-direction: column; justify-content: flex-end; gap: 6px; }
+    .msgs b { font-weight: 700; }
+    .send { margin: 12px; height: 40px; border-radius: 6px; border: 2px solid #9147ff; background: #0e0e10; display: flex;
+      align-items: center; padding: 0 12px; font-weight: 600; }
+    .send::after { content: ""; width: 1px; height: 18px; background: #fff; margin-left: 2px; }
+    .caption { position: absolute; left: 18px; bottom: 18px; z-index: 2147483647; background: rgba(8, 10, 20, .88);
+      border: 1px solid rgba(255,255,255,.14); border-radius: 12px; padding: 12px 16px; width: 560px; }
+    .caption strong { display: block; font-size: 20px; color: #fff; }
+    .caption span { color: #c7cbe0; }
+  </style>
+</head>
+<body>
+  <div class="bar"><span class="logo">▶ streamsite</span><div class="search">Search</div><div class="ext" title="Stream Pairs Helper"></div></div>
+  <div class="main">
+    <div class="left">
+      <div class="video" id="video">
+        <div class="game-title">MEMORY PAIRS</div>
+        <div class="game-sub">Type two card numbers in chat, for example 7 30</div>
+        <div id="board"></div>
+        <div class="hud"><span>Level 12</span><span>Pairs found 9 / 16</span><span>0:48</span></div>
+      </div>
+      <div class="meta">
+        <div class="avatar"></div>
+        <div><h1>Memory pairs with chat! <span class="live">LIVE</span></h1><p>your_favourite_streamer · Stream Pairs</p></div>
+      </div>
+    </div>
+    <div class="chat">
+      <h2>Stream chat</h2>
+      <div class="msgs" id="msgs"></div>
+      <div class="send">12 27</div>
+    </div>
+  </div>
+  <div class="caption"><strong>Never forget a revealed card</strong><span>Each card shows what was under it. Pairs share a colour and are listed, ready to type.</span></div>
+
+  <script src="art.js"></script>
+  <script src="/chrome-extension/src/settings.js"></script>
+  <script src="/chrome-extension/src/matcher.js"></script>
+  <script src="/chrome-extension/src/overlay.js"></script>
+  <script>
+    (() => {
+      const ART = window.PREVIEW_ART;
+      const COLS = 8, ROWS = 4, PITCH = 78, SIZE = 70;
+      // num -> [emoji, state]: 'up' face-up now, 'seen' was revealed, 'done' solved
+      const cards = {
+        3: ['⚽', 'seen'], 17: ['🥅', 'seen'], 8: ['🐝', 'seen'], 21: ['🍯', 'up'], 12: ['🔑', 'seen'], 27: ['🔒', 'seen'],
+        5: ['🐶', 'seen'], 30: ['🍪', 'seen'], 14: ['🎸', 'seen'],
+        1: ['🚗', 'done'], 10: ['⛽', 'done'], 6: ['🐟', 'done'], 25: ['🎣', 'done'], 19: ['🧦', 'done'], 32: ['👟', 'done'],
+      };
+      const board = document.getElementById('board');
+      const tiles = [];
+      for (let i = 0; i < COLS * ROWS; i++) {
+        const num = i + 1, col = i % COLS, row = Math.floor(i / COLS);
+        const [emoji, state] = cards[num] || [null, 'hidden'];
+        const c = document.createElement('div');
+        c.className = `c ${state === 'up' ? 'up' : ''} ${state === 'done' ? 'done up' : ''}`;
+        c.style.left = `${col * PITCH}px`; c.style.top = `${row * PITCH}px`;
+        c.textContent = state === 'up' || state === 'done' ? emoji : String(num);
+        board.append(c);
+        tiles.push({
+          i, num, numSource: 'ocr', state: state === 'done' ? 'matched' : state === 'up' ? 'revealed' : 'hidden',
+          fp: emoji ? {} : null, thumb: emoji && state !== 'done' ? ART.picture(emoji, 64) : null,
+          cell: { x: (col * PITCH) / 616, y: (row * PITCH) / 304, w: SIZE / 616, h: SIZE / 304 },
+        });
+      }
+      const t = (n) => tiles[n - 1];
+      const COLORS = SP.matcher.COLORS;
+      const pairs = [[3, 17, 'complement'], [8, 21, 'complement'], [12, 27, 'complement']];
+      const result = {
+        known: pairs.map(([a, b, kind], k) => ({ a: t(a), b: t(b), kind, color: COLORS[k] })),
+        half: [5, 30, 14].map((n) => ({ tile: t(n) })), stuck: [],
+      };
+      const summary = {
+        known: pairs.map(([a, b, kind], k) => ({ a, b, kind, color: COLORS[k], thumbA: t(a).thumb, thumbB: t(b).thumb })),
+        half: [{ num: 5, thumb: t(5).thumb, partnerThumb: ART.picture('🦴', 64) }, { num: 14, thumb: t(14).thumb }, { num: 30, thumb: t(30).thumb }],
+        stuck: [],
+      };
+      const ov = new SP.Overlay({ onTileClick() {}, onAction() {}, onSetting() {} });
+      ov.ensure();
+      ov.place(board.getBoundingClientRect());
+      ov.renderTiles(tiles, result, { interactive: false, selected: [] });
+      ov.renderPanel({ status: '14 seen', running: true, mode: 'auto', interactive: null, debug: false, info: '', summary, selected: [] });
+      ov.setPanelVisible(true);
+      ov.panel.style.left = '1012px';
+      ov.panel.style.top = '108px';
+      ov.panel.style.right = 'auto';
+
+      const chat = [
+        ['#ff7f50', 'pairs_fan', '4 22'], ['#9acd32', 'quiet_viewer', 'nooo so close'], ['#1e90ff', 'cardshark', '3 17'],
+        ['#ff69b4', 'memory_queen', '9 15'], ['#daa520', 'lurker_99', 'gg'], ['#00ced1', 'pairs_fan', '8 21'],
+        ['#ba55d3', 'night_owl', '2 31'], ['#ff7f50', 'tile_tapper', '11 26'],
+      ];
+      const box = document.getElementById('msgs');
+      for (const [color, name, text] of chat) {
+        const d = document.createElement('div');
+        d.innerHTML = `<b style="color:${color}">${name}</b>: `;
+        d.append(text);
+        box.append(d);
+      }
+    })();
+  </script>
+</body>
+</html>

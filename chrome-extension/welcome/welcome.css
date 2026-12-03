@@ -1,0 +1,41 @@
+body { font-size: 14.5px; line-height: 1.6; }
+.small { font-size: 12.5px; }
+.skip:focus { position: fixed; left: 12px; top: 12px; width: auto; height: auto; clip: auto; padding: 6px 10px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 6px; z-index: 10; }
+
+.hero { max-width: 860px; margin: 0 auto; padding: 36px 24px 12px; display: flex; gap: 20px; align-items: center; }
+.hero img { flex: none; border-radius: 14px; box-shadow: var(--shadow); }
+.hero h1 { margin: 0; font-size: 28px; }
+.hero .lead { margin: 4px 0; font-size: 16px; }
+.hero p.small { margin: 0; }
+
+.toc { position: sticky; top: 0; z-index: 2; max-width: 860px; margin: 8px auto 0; padding: 10px 24px; display: flex;
+  flex-wrap: wrap; gap: 4px 16px; background: color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter: blur(6px);
+  border-bottom: 1px solid var(--border); }
+.toc a { text-decoration: none; font-weight: 550; font-size: 13.5px; }
+.toc a:hover { text-decoration: underline; }
+
+main { max-width: 860px; margin: 0 auto; padding: 16px 24px 24px; display: flex; flex-direction: column; gap: 16px; }
+main .card { padding: 20px 24px; scroll-margin-top: 56px; }
+main h2 { margin: 0 0 10px; font-size: 20px; }
+main h3 { margin: 18px 0 4px; font-size: 15px; }
+main p, main ul, main ol { margin: 6px 0; }
+main li { margin: 4px 0; }
+
+.steps { list-style: none; padding: 0; counter-reset: step; display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.steps li { counter-increment: step; background: var(--surface-2); border-radius: var(--radius); padding: 12px 14px; margin: 0; }
+.steps li::before { content: counter(step); display: inline-flex; width: 24px; height: 24px; border-radius: 50%; align-items: center;
+  justify-content: center; font-weight: 700; font-size: 13px; background: var(--accent); color: var(--on-accent); }
+.steps h3 { margin: 8px 0 4px; font-size: 14.5px; }
+.steps p { margin: 0; font-size: 13.5px; }
+.note { margin-top: 14px !important; }
+
+#faq details { border-top: 1px solid var(--border); padding: 10px 0; }
+#faq details:last-child { border-bottom: 1px solid var(--border); }
+#faq summary { font-weight: 600; }
+#faq details p { margin: 6px 0 0 1em; }
+
+.trouble dt { font-weight: 650; margin-top: 14px; }
+.trouble dd { margin: 2px 0 0 0; }
+
+footer { max-width: 860px; margin: 0 auto; padding: 0 24px 32px; }

@@ -105,7 +105,8 @@
     return ok;
   }
 
-  function makeDraggable(box, handle) {
+  /** signal: removes the window listeners when the overlay is destroyed. */
+  function makeDraggable(box, handle, signal) {
     let sx, sy, ox, oy, drag = false;
     handle.addEventListener('mousedown', (e) => {
       if (e.target.closest('button,select,input')) return;
@@ -119,8 +120,8 @@
       box.style.left = `${Math.max(0, Math.min(innerWidth - 40, ox + e.clientX - sx))}px`;
       box.style.top = `${Math.max(0, Math.min(innerHeight - 20, oy + e.clientY - sy))}px`;
       box.style.right = 'auto';
-    });
-    window.addEventListener('mouseup', () => { drag = false; });
+    }, { signal });
+    window.addEventListener('mouseup', () => { drag = false; }, { signal });
   }
 
   class Overlay {
@@ -132,11 +133,16 @@
       this.lastPanelKey = '';
       this.debugRows = [];
       this.lastDebug = 0;
+      // Every listener on window/document goes through this, so destroy()
+      // leaves nothing behind on the page.
+      this.ac = new AbortController();
+      document.addEventListener('fullscreenchange', () => { if (this.host) this.mount(); }, { signal: this.ac.signal });
     }
 
     /** Remove all UI for good (this script copy is shutting down). */
     destroy() {
       this.dead = true;
+      this.ac.abort();
       if (this.host) this.host.remove();
     }
 
@@ -160,7 +166,6 @@
       this.shadow.append(this.outline, this.board, this.panel, this.debug, this.toastEl);
       this.tileEls = [];
       this.mount();
-      document.addEventListener('fullscreenchange', () => this.mount());
     }
 
     /** In fullscreen only the fullscreen element's subtree is painted. */
@@ -181,7 +186,7 @@
     buildPanel() {
       this.statusEl = el('span', { class: 'st', text: 'idle' });
       this.minBtn = el('button', { text: '–', title: 'Minimise', onclick: () => this.panel.classList.toggle('min') });
-      const hdr = el('div', { class: 'hdr' }, [el('span', { text: 'Stream Pairs' }), this.statusEl, el('span', { class: 'grow' }), this.minBtn,
+      const hdr = el('div', { class: 'hdr' }, [el('span', { text: 'Pairs Helper' }), this.statusEl, el('span', { class: 'grow' }), this.minBtn,
         el('button', { text: '×', title: 'Hide panel (re-open from popup)', onclick: () => this.cb.onAction('hidePanel') })]);
       this.modeSel = el('select', { onchange: (e) => this.cb.onSetting('mode', e.target.value) }, [
         el('option', { value: 'auto', text: 'Auto' }), el('option', { value: 'identical', text: 'Identical' }),
@@ -204,7 +209,7 @@
         el('div', { class: 'sec', text: 'Half-known (partner unseen)' }), this.halfEl,
       ]);
       this.panel = el('div', { class: 'panel' }, [hdr, body]);
-      makeDraggable(this.panel, hdr);
+      makeDraggable(this.panel, hdr, this.ac.signal);
     }
 
     buildDebug() {
@@ -220,7 +225,7 @@
         el('button', { text: 'Save crop', title: 'Download the exact board image being analysed', onclick: () => this.cb.onAction('saveCrop') }),
         el('button', { text: '×', onclick: () => this.cb.onAction('debug') })]);
       this.debug = el('div', { class: 'debug' }, [hdr, el('div', { class: 'body' }, [tune, this.debugInfo, this.debugTable])]);
-      makeDraggable(this.debug, hdr);
+      makeDraggable(this.debug, hdr, this.ac.signal);
     }
 
     toast(msg, ms = 2200) {
@@ -291,7 +296,7 @@
         const e = this.tileEls[k];
         const p = pairOf.get(t.i);
         const solved = t.state === 'matched' || t.state === 'gone';
-        const cls = ['tile', p ? 'pair' : stuckSet.has(t.i) ? 'stuck' : halfSet.has(t.i) ? 'half' : t.fp && !solved ? 'seen' : '',
+        const cls = ['tile', p ? 'pair' : stuckSet.has(t.i) ? 'stuck' : halfSet.has(t.i) ? 'half' : (t.fp || t.figure) && !solved ? 'seen' : '',
           solved ? 'solved' : '', ui.selected && ui.selected.includes(t.i) ? 'selected' : ''].join(' ');
         const key = `${cls}|${p ? p.color : ''}|${t.num}|${t.numSource}|${t.thumb ? t.thumb.length : 0}|${t.cell.x},${t.cell.y}`;
         if (key === e.key) return;
@@ -337,7 +342,7 @@
       }
       this.pairsEl.textContent = '';
       this.halfEl.textContent = '';
-      if (!st.summary.known.length) this.pairsEl.append(el('div', { class: 'empty', text: 'none yet' }));
+      if (!st.summary.known.length) this.pairsEl.append(el('div', { class: 'empty', text: 'No pairs yet' }));
       for (const p of st.summary.known) {
         const btn = el('button', { text: 'Copy', title: `Copy "${p.a} ${p.b}"` });
         btn.addEventListener('click', async () => {
@@ -347,13 +352,13 @@
         });
         const sw = el('span', { class: 'sw' });
         sw.style.background = p.color;
-        this.pairsEl.append(el('div', { class: 'prow' }, [sw, el('span', { class: 'lbl', text: `[${p.a},${p.b}]` }),
+        this.pairsEl.append(el('div', { class: 'prow' }, [sw, el('span', { class: 'lbl', text: `${p.a} ${p.b}` }),
           p.thumbA ? el('img', { src: p.thumbA }) : null, p.thumbB ? el('img', { src: p.thumbB }) : null,
           el('span', { class: 'kind', text: p.kind }), btn]));
       }
       if (!st.summary.half.length) this.halfEl.append(el('div', { class: 'empty', text: 'none' }));
       for (const h of st.summary.half) {
-        this.halfEl.append(el('div', { class: 'prow' }, [el('span', { class: 'lbl', text: `[${h.num},?]` }),
+        this.halfEl.append(el('div', { class: 'prow' }, [el('span', { class: 'lbl', text: `${h.num} ?` }),
           h.thumb ? el('img', { src: h.thumb }) : null,
           h.partnerThumb ? el('span', { class: 'kind', text: '→' }) : null,
           h.partnerThumb ? el('img', { src: h.partnerThumb, title: 'Partner (from learned pairs)' }) : null,
@@ -395,7 +400,7 @@
         }
         const d = t.debug;
         const vals = [`${t.num}${t.numSource === 'ocr' ? '' : t.numSource === 'manual' ? ' (m)' : ' (o)'}`, t.state,
-          t.fp ? `${t.fp.dhash} / ${t.fp.phash}` : '—', d.backDiff < 0 ? 'n/a' : d.backDiff.toFixed(1), d.backHist.toFixed(2),
+          t.figure ? `${t.figure}${t.fp ? ' (pic saved)' : ''}` : t.fp ? `${t.fp.dhash} / ${t.fp.phash}` : '—', d.backDiff < 0 ? 'n/a' : d.backDiff.toFixed(1), d.backHist.toFixed(2),
           d.prevDiff >= 255 ? '—' : d.prevDiff.toFixed(1), String(t.stable)];
         vals.forEach((v, j) => { if (row.cells[j].textContent !== v) row.cells[j].textContent = v; });
         row.cells[1].className = `st-${t.state}`;

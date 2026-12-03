@@ -7,7 +7,8 @@
 //    two tiles of each guess, and reports outcomes to the service worker.
 //
 // Entry shape: { id, a: {dhash, phash, hist, thumb}, b: {...}, timesSeen,
-//                source: 'auto' | 'teach' | 'import', created, updated }
+//                source: 'auto' | 'teach' | 'import' | 'host', created, updated,
+//                hostKey?: 'deck/item' (learned on the streampairs.com host screen) }
 // Pairs are symmetric: (a,b) and (b,a) are the same entry.
 (() => {
   const SP = (globalThis.SP = globalThis.SP || {});
@@ -24,6 +25,50 @@
 
   function side(fp, thumb) {
     return { dhash: fp.dhash, dhashv: fp.dhashv || null, phash: fp.phash, hist: Array.from(fp.hist), tiny: fp.tiny || null, thumb: thumb || null };
+  }
+
+  // ---------------------------------------------------------------- validation
+  // Entries reach the database from content scripts (on third-party pages) and
+  // from files the user imports, so only the expected shape is stored: hex
+  // hashes, bounded number arrays, and image data URLs for thumbnails.
+  const SOURCES = new Set(['auto', 'teach', 'import', 'host']);
+  const HEX = /^[0-9a-f]{1,64}$/i;
+  const THUMB = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/;
+  const HOST_KEY = /^[\w .-]{0,64}\/[\w .-]{1,64}$/;
+  const MAX_THUMB = 200000; // characters; real thumbnails are a few KB
+
+  function numbers(v, max, lo, hi) {
+    if (!Array.isArray(v) && !ArrayBuffer.isView(v)) return null;
+    if (v.length === 0 || v.length > max) return null;
+    const out = Array.from(v, Number);
+    return out.every((x) => Number.isFinite(x) && x >= lo && x <= hi) ? out : null;
+  }
+
+  /** One side of a pair, or null if it is not a valid picture fingerprint. */
+  function cleanSide(s) {
+    if (!s || typeof s !== 'object') return null;
+    const hex = (h) => (typeof h === 'string' && HEX.test(h) ? h.toLowerCase() : null);
+    const dhash = hex(s.dhash), phash = hex(s.phash);
+    const hist = numbers(s.hist, 64, 0, 1);
+    if (!dhash || !phash || !hist) return null;
+    const thumb = typeof s.thumb === 'string' && s.thumb.length <= MAX_THUMB && THUMB.test(s.thumb) ? s.thumb : null;
+    return { dhash, dhashv: hex(s.dhashv), phash, hist, tiny: numbers(s.tiny, 768, 0, 255), thumb };
+  }
+
+  /** A pair entry with only known, valid fields, or null. */
+  function cleanEntry(e) {
+    if (!e || typeof e !== 'object') return null;
+    const a = cleanSide(e.a), b = cleanSide(e.b);
+    if (!a || !b) return null;
+    const out = {
+      a, b,
+      timesSeen: Math.max(1, Math.min(1e6, Math.floor(Number(e.timesSeen) || 1))),
+      source: SOURCES.has(e.source) ? e.source : 'auto',
+    };
+    const created = Number(e.created);
+    if (Number.isFinite(created) && created > 0 && created <= Date.now() + 864e5) out.created = created;
+    if (typeof e.hostKey === 'string' && HOST_KEY.test(e.hostKey)) out.hostKey = e.hostKey;
+    return out;
   }
 
   /** Does entry e describe the same pair as (a, b), in either order? */
@@ -66,7 +111,10 @@
      * Insert a pair, or bump timesSeen of an existing equivalent entry.
      * Returns { id, merged }.
      */
-    async add(store, entry, S = DEDUPE) {
+    async add(store, raw, S = DEDUPE) {
+      if (!STORES.includes(store)) throw new Error('Unknown store');
+      const entry = cleanEntry(raw);
+      if (!entry) throw new Error('Not a valid pair entry');
       const existing = await this.all(store);
       const now = Date.now();
       const hit = existing.find((e) => samePair(e, entry.a, entry.b, S));
@@ -76,10 +124,13 @@
         if (entry.source === 'teach') hit.source = 'teach';
         hit.a.thumb = hit.a.thumb || entry.a.thumb;
         hit.b.thumb = hit.b.thumb || entry.b.thumb;
+        if (entry.hostKey && !hit.hostKey) hit.hostKey = entry.hostKey;
         await this.tx(store, 'readwrite', (s) => req(s.put(hit)));
         return { id: hit.id, merged: true };
       }
       const rec = { a: entry.a, b: entry.b, timesSeen: entry.timesSeen || 1, source: entry.source || 'auto', created: entry.created || now, updated: now };
+      // Pairs learned on the streampairs.com host screen remember which deck item they are ("deck/item").
+      if (entry.hostKey) rec.hostKey = entry.hostKey;
       const id = await this.tx(store, 'readwrite', (s) => req(s.add(rec)));
       return { id, merged: false };
     }
@@ -104,12 +155,20 @@
       };
     }
 
+    /** Returns { pairs, nonPairs, skipped }: entries added or merged, and invalid ones left out. */
     async importJSON(obj, S = DEDUPE) {
-      if (!obj || obj.format !== 'stream-pairs-helper-db') throw new Error('Not a Stream Pairs Helper export');
-      let n = 0;
-      for (const e of obj.pairs || []) { if (e.a && e.b) { await this.add('pairs', { ...e, source: e.source || 'import' }, S); n++; } }
-      for (const e of obj.nonPairs || []) { if (e.a && e.b) await this.add('nonpairs', e, S); }
-      return n;
+      if (!obj || obj.format !== 'stream-pairs-helper-db') throw new Error('This file is not a Stream Pairs Helper export.');
+      const lists = [['pairs', obj.pairs], ['nonpairs', obj.nonPairs]];
+      const out = { pairs: 0, nonPairs: 0, skipped: 0 };
+      for (const [store, list] of lists) {
+        if (list != null && !Array.isArray(list)) throw new Error('The file is damaged: its pair list is not a list.');
+        for (const e of list || []) {
+          if (!cleanEntry(e)) { out.skipped++; continue; }
+          await this.add(store, { ...e, source: e.source || 'import' }, S);
+          if (store === 'pairs') out.pairs++; else out.nonPairs++;
+        }
+      }
+      return out;
     }
   }
 
@@ -219,8 +278,8 @@
       }
     }
 
-    async save(store, tA, tB, source) {
-      const entry = { a: side(tA.fp, tA.thumb), b: side(tB.fp, tB.thumb), source };
+    async save(store, tA, tB, source, extra = {}) {
+      const entry = { a: side(tA.fp, tA.thumb), b: side(tB.fp, tB.thumb), source, ...extra };
       try {
         const r = await chrome.runtime.sendMessage({ type: 'db:add', store, entry });
         if (r && r.id != null && store === 'pairs' && source === 'auto') {
@@ -240,4 +299,5 @@
 
   SP.PairDB = PairDB;
   SP.Learner = Learner;
+  SP.pairEntry = { clean: cleanEntry, cleanSide };
 })();

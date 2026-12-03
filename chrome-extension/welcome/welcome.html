@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Stream Pairs Helper: getting started and help</title>
+  <script src="../ui/theme.js"></script>
+  <link rel="stylesheet" href="../ui/theme.css">
+  <link rel="stylesheet" href="welcome.css">
+</head>
+<body>
+  <a class="skip sr-only" href="#start">Skip to content</a>
+  <header class="hero">
+    <img src="../icons/icon128.png" alt="" width="64" height="64">
+    <div>
+      <h1>Stream Pairs Helper</h1>
+      <p class="lead">Remembers every card revealed in a game of Stream Pairs and tells you which pairs you can guess.</p>
+      <p class="muted small">Version <span id="version"></span> · An unofficial fan-made tool, not made or endorsed by the makers of Stream Pairs.</p>
+    </div>
+  </header>
+
+  <nav class="toc" aria-label="On this page">
+    <a href="#start">Get started</a>
+    <a href="#guide">User guide</a>
+    <!-- AUTOPLAY-TEST:BEGIN --><a href="#autoplay">Auto-play</a><!-- AUTOPLAY-TEST:END -->
+    <a href="#faq">FAQ</a>
+    <a href="#troubleshooting">Troubleshooting</a>
+    <a href="#privacy">Privacy</a>
+    <a href="#support">Support</a>
+  </nav>
+
+  <main>
+    <section id="start" class="card">
+      <h2>Get started</h2>
+      <ol class="steps">
+        <li>
+          <h3>Pin the helper</h3>
+          <p>Click the puzzle-piece icon next to the address bar, then the pin next to <b>Stream Pairs Helper</b>.
+            Its icon stays in the toolbar, one click away.</p>
+        </li>
+        <li>
+          <h3>Watching a stream</h3>
+          <p>Open a Twitch, YouTube or Kick stream that is playing Stream Pairs. Click the helper's icon, press
+            <b>Select board area</b> and drag a box around the game board in the video. Then press <b>Start</b>.
+            The area is saved for that site, so next time you only press Start.</p>
+        </li>
+        <li>
+          <h3>Hosting your own game</h3>
+          <p>Open your game's host screen on streampairs.com and press <b>Start</b> in the popup. There the board is
+            read straight from the page, so you don't need to select an area.</p>
+        </li>
+        <li>
+          <h3>Guess</h3>
+          <p>Pairs ready to guess appear in the popup and in a small panel on the page, for example <b>7 30</b>.
+            Press <b>Copy</b> and paste the guess into chat, or type it yourself.</p>
+        </li>
+      </ol>
+      <p class="note" data-tone="ok">Everything runs on your computer. The helper has no account, no analytics and sends nothing to the developer.</p>
+    </section>
+
+    <section id="guide" class="card">
+      <h2>User guide</h2>
+
+      <h3>What you see on the board</h3>
+      <ul>
+        <li>Every card the helper has seen gets its picture in the corner, so you can see what was under it.</li>
+        <li>The two cards of a known pair are outlined in the same colour.</li>
+        <li>A dashed outline is a card whose partner has not been seen yet.</li>
+        <li>The floating panel lists the same pairs as the popup. Drag it by its title bar; hide it with <b>×</b>
+          or under <b>Settings › Show the floating pairs panel</b>.</li>
+      </ul>
+
+      <h3>New levels</h3>
+      <p>When the board changes, the helper notices the new level by itself and starts over. If it ever keeps
+        cards from the last level, press <b>New level</b>.</p>
+
+      <h3>Identical and complementary pairs</h3>
+      <p>Some levels pair identical pictures; others pair pictures that belong together, such as a ball and a hoop.
+        The helper learns those as they are matched in the game, and keeps them in your <b>pair database</b>, so it
+        recognises them in later games. Open it from the popup's <b>Pair database</b> link, or right-click the
+        icon and choose <b>Options</b>. There you can review, delete, export and import pairs.</p>
+
+      <h3>Fixing mistakes</h3>
+      <ul>
+        <li><b>Correct a number</b>: click a card on the page and type its right number, if a number was read wrong.</li>
+        <li><b>Teach a pair</b>: click the two cards of a pair to save them, if the helper hasn't learned it.</li>
+        <li>A wrong pair in the pair database makes the helper suggest wrong guesses: delete it there.</li>
+      </ul>
+
+      <h3>Settings</h3>
+      <p>Your settings are saved in Chrome and kept across restarts and updates.</p>
+      <ul>
+        <li><b>Theme</b>: light, dark, or the same as your system.</li>
+        <li><b>Grid</b>: the helper finds the rows and columns by itself. If it gets them wrong, press <b>Find again</b>,
+          or switch it off and enter them.</li>
+        <li><b>Read card numbers (OCR)</b>: reads the numbers on the cards. Leave it on.</li>
+        <li><b>Advanced matching</b>: how alike two pictures must be. The defaults suit almost every game;
+          <b>Restore default settings</b> undoes any change.</li>
+      </ul>
+    </section>
+
+    <!-- AUTOPLAY-TEST:BEGIN -->
+    <section id="autoplay" class="card">
+      <h2>Auto-play (for hosts, optional)</h2>
+      <p>Auto-play plays <b>your own</b> hosted game for you: it types the guesses into your own Twitch channel's chat,
+        so the game moves through the levels by itself. It is off until you set it up.</p>
+      <h3>What it will and won't do</h3>
+      <ul>
+        <li>It only runs while your streampairs.com host screen is open and the helper is running there.</li>
+        <li>It posts from the Twitch account the token belongs to, in that account's own channel, and nowhere else.</li>
+        <li>It only ever posts card-number guesses such as <b>7 30</b>, at most about one a second.</li>
+      </ul>
+      <h3>Setting it up</h3>
+      <ol>
+        <li>Get a Twitch user access token for your own account with the <code>chat:read</code> and
+          <code>chat:edit</code> scopes. Twitch explains how in its
+          <a href="https://dev.twitch.tv/docs/authentication/getting-tokens-oauth/" target="_blank" rel="noopener">authentication guide</a>
+          (register an application in the Twitch developer console, then use the implicit grant flow).
+          Websites that make tokens for you also exist; only use one you trust, because a token lets anyone who
+          has it post as you.</li>
+        <li>Open the popup, open <b>Twitch token</b> under Auto-play, paste the token and press <b>Save</b>.
+          The helper checks it with Twitch and shows which account it belongs to.</li>
+        <li>Press <b>Test chat</b> to check the connection. It joins your channel and posts nothing.</li>
+        <li>Tick <b>Play my streampairs.com host screen</b>, open your host screen and press Start.</li>
+      </ol>
+      <h3>Your token</h3>
+      <p>The token is kept in this browser only and is only ever sent to Twitch. Never share it with anyone.
+        <b>Remove token</b> in the popup deletes it from the helper. To cancel it everywhere, disconnect the app it was
+        made with at <a href="https://www.twitch.tv/settings/connections" target="_blank" rel="noopener">twitch.tv/settings/connections</a>.</p>
+    </section>
+    <!-- AUTOPLAY-TEST:END -->
+
+    <section id="faq" class="card">
+      <h2>FAQ</h2>
+      <details>
+        <summary>Does the helper type in chat for me?</summary>
+        <p>No. You type or paste the guesses yourself.<!-- AUTOPLAY-TEST:BEGIN --> The only exception is auto-play, which posts in your own
+          channel only, while you host your own game.<!-- AUTOPLAY-TEST:END --></p>
+      </details>
+      <details>
+        <summary>Is it fair to use it?</summary>
+        <p>It is a memory aid. Some streamers may not want helpers in their games, so follow the rules of the channel
+          you play in.</p>
+      </details>
+      <details>
+        <summary>Does it collect or send my data?</summary>
+        <p>No. The board is read and processed on your computer. Nothing is sent to the developer.<!-- AUTOPLAY-TEST:BEGIN --> The only thing that
+          ever leaves your computer is your Twitch token, to Twitch, if you set up auto-play.<!-- AUTOPLAY-TEST:END -->
+          See <a href="#privacy">Privacy</a>.</p>
+      </details>
+      <details>
+        <summary>Why does it need access to Twitch, YouTube, Kick and streampairs.com?</summary>
+        <p>To read the game board on those pages. It does not run on any other site.</p>
+      </details>
+      <details>
+        <summary>Does it work in theatre mode or fullscreen?</summary>
+        <p>Yes. The marks on the board follow the video. If you change the layout a lot (for example a different
+          player size), select the board area again.</p>
+      </details>
+      <details>
+        <summary>Does it work in other browsers?</summary>
+        <p>It is made for Google Chrome 116 or newer. Other Chromium browsers such as Edge or Brave may work, but are not tested.</p>
+      </details>
+      <details>
+        <summary>Will updates delete my pair database or settings?</summary>
+        <p>No. Updates keep them. Only removing the extension deletes them. Export the pair database first if you
+          want to keep a copy.</p>
+      </details>
+    </section>
+
+    <section id="troubleshooting" class="card">
+      <h2>Troubleshooting</h2>
+      <dl class="trouble">
+        <dt>The popup says the helper is not running in this tab</dt>
+        <dd>Press <b>Reload tab</b> in the popup. This happens with tabs that were open before the helper was installed.
+          On your host screen, reloading takes the game back to the lobby.</dd>
+        <dt>Numbers on the cards are wrong or missing</dt>
+        <dd>Make sure the selected area covers the whole board and nothing else, then select it again. A bigger video
+          (theatre mode) reads better. Fix single cards with <b>Correct a number</b>.</dd>
+        <dt>The grid lines don't match the cards</dt>
+        <dd>Press <b>Find again</b> under Settings › Grid. If that doesn't help, switch off <b>Find rows and columns by
+          itself</b> and enter the rows and columns.</dd>
+        <dt>It suggests pairs that are wrong</dt>
+        <dd>Open the pair database and delete the wrong pair. Press <b>New level</b> if it still has cards from the last level.</dd>
+        <dt>Nothing happens while the tab is in the background</dt>
+        <dd>The helper reads what is on screen, so keep the stream (or your host screen) as the visible tab while
+          you play. Chrome also slows down pages in background tabs.</dd>
+        <!-- AUTOPLAY-TEST:BEGIN -->
+        <dt>Auto-play doesn't post</dt>
+        <dd>Check the line under Auto-play in the popup. Press <b>Test chat</b>. If Twitch says the token is invalid
+          or expired, make a new token and save it. Auto-play only runs on your streampairs.com host screen.</dd>
+        <!-- AUTOPLAY-TEST:END -->
+        <dt>Something stopped working after an update</dt>
+        <dd>Reload the tab. If that doesn't help, open <code>chrome://extensions</code>, switch the helper off and on
+          again, and reload the tab.</dd>
+      </dl>
+    </section>
+
+    <section id="privacy" class="card">
+      <h2>Privacy</h2>
+      <ul>
+        <li>The helper reads the game board on Twitch, YouTube, Kick and streampairs.com pages, only after you start
+          it. Frames are processed in memory on your computer and never saved or sent.</li>
+        <li>It stores your settings, your board areas, and the pair database (card picture fingerprints and small
+          thumbnails, nothing about you) in Chrome on this computer.</li>
+        <!-- AUTOPLAY-TEST:BEGIN --><li>If you set up auto-play, it stores your Twitch token and username, and sends the token to Twitch only.</li><!-- AUTOPLAY-TEST:END -->
+        <li>No accounts, no analytics, no ads, no tracking. Nothing is sent to the developer.</li>
+      </ul>
+      <h3>Deleting your data</h3>
+      <ul>
+        <li>Pair database: <a href="#" id="openDb">open the pair database</a> and press <b>Delete everything</b>.</li>
+        <!-- AUTOPLAY-TEST:BEGIN --><li>Twitch token: <b>Remove token</b> under Auto-play in the popup.</li><!-- AUTOPLAY-TEST:END -->
+        <li>Everything: remove the extension from Chrome. Chrome deletes all of its data.</li>
+      </ul>
+      <p>Read the full <a href="https://github.com/lumbanon/stream-pair/blob/main/chrome-extension/PRIVACY_POLICY.md"
+        target="_blank" rel="noopener">privacy policy</a>.</p>
+    </section>
+
+    <section id="support" class="card">
+      <h2>Support</h2>
+      <p>Found a bug or have an idea? Open an issue at
+        <a href="https://github.com/lumbanon/stream-pair/issues" target="_blank" rel="noopener">github.com/lumbanon/stream-pair/issues</a>.
+        Please include the helper's version (<span class="version"></span>), your Chrome version, the site, and what
+        you saw.<!-- AUTOPLAY-TEST:BEGIN --> Never post your Twitch token.<!-- AUTOPLAY-TEST:END --></p>
+    </section>
+  </main>
+
+  <footer class="muted small">Stream Pairs Helper · <a href="#" id="openDb2">Pair database</a> · <a href="#start">Back to top</a></footer>
+
+  <script src="welcome.js"></script>
+</body>
+</html>

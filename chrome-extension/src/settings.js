@@ -38,12 +38,14 @@
 
     // UI
     showPanel: true,
+    autoContinue: false,     // host screen: press the game's Continue after each level
+    theme: 'system',         // extension pages: 'system' | 'light' | 'dark'
     debug: false,
   });
 
   SP.CONTENT_FILES = [
     'src/settings.js', 'src/hash.js', 'src/grid.js', 'src/capture.js', 'src/ocr.js',
-    'src/memory.js', 'src/learner.js', 'src/matcher.js', 'src/overlay.js',
+    'src/memory.js', 'src/learner.js', 'src/matcher.js', 'src/hostboard.js', 'src/overlay.js',
     'src/selector.js', 'src/autoplay.js' /* AUTOPLAY-TEST */, 'src/content.js',
   ];
 

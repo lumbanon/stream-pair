@@ -1,5 +1,6 @@
 // Controller: wires capture -> grid/OCR -> memory -> learner -> matcher -> overlay,
-// and answers popup messages. Never types or sends anything into chat.
+// and answers popup messages. Typing guesses into chat is the job of the optional
+// auto-play module (own channel only); this file only reads the board.
 (() => {
   const SP = globalThis.SP;
   if (!SP) return;
@@ -18,13 +19,23 @@
 
   const host = location.hostname.replace(/^www\./, '');
   const AREA_KEY = `area:${host}`;
+  // The streampairs.com host screen draws the board as HTML: read it from the
+  // page (hostboard.js) instead of analysing pixels.
+  const onHostSite = /(^|\.)streampairs\.com$/.test(host);
 
   const C = {
     S: { ...SP.DEFAULT_SETTINGS },
     area: null,
     running: false,
     grid: null,
-    memory: new SP.LevelMemory(),
+    pixMem: new SP.LevelMemory(),  // image pipeline (streams)
+    hostMem: new SP.HostMemory(),  // board read from the page (host screen)
+    hostActive: false,             // a board is on the page right now and drives everything
+    hostSeen: false,               // a page board was found in this session: image pipeline off
+    lastSyncAt: 0,
+    captureOk: null,               // host screen: last screenshot worked (null = not tried yet)
+    captureNote: '',
+    get memory() { return this.hostActive ? this.hostMem : this.pixMem; },
     learner: new SP.Learner(),
     lastMini: null,
     lastFrame: null,
@@ -43,6 +54,7 @@
     lastError: '',
     rafOn: false,
     dead: false,
+    cleanup: [],           // listeners to remove when this copy shuts down
   };
   SP.controller = C;
 
@@ -52,8 +64,9 @@
     C.running = false;
     C.rafOn = false;
     capturer.stop();
+    hostStop();
     overlay.destroy();
-    window.removeEventListener('stream-pairs-helper:shutdown', shutdown);
+    for (const fn of C.cleanup.splice(0)) { try { fn(); } catch (e) { /* already gone */ } }
   }
   C.shutdown = () => shutdown();
 
@@ -71,14 +84,24 @@
   });
 
   const capturer = new SP.capture.Capturer({
-    getArea: () => C.area,
+    // Host screen: screenshots only while a complementary card waits for its
+    // picture fingerprint (pair database); none at all otherwise.
+    getArea: () => (hostMode() ? (hostNeedsFrames() ? HOST_AREA : null) : C.area),
     getFps: () => C.S.fps,
     onFrame: (f) => onFrame(f),
     onError: (e) => {
       const msg = String((e && e.message) || e);
+      if (hostMode()) {
+        // Not fatal here: the board comes from the page. Only pair learning needs screenshots.
+        C.captureOk = false;
+        C.captureNote = /activeTab|permission|Cannot access/i.test(msg)
+          ? 'Pair learning needs screenshots: click the extension icon once on this tab.'
+          : `Screenshots failing (${msg.slice(0, 50)}), pair learning paused.`;
+        return;
+      }
       if (msg !== C.lastError) {
         C.lastError = msg;
-        console.warn('[Stream Pairs Helper]', msg);
+        if (C.S.debug) console.warn('[Stream Pairs Helper]', msg);
         if (/activeTab|permission|Cannot access/i.test(msg)) setStatus('capture blocked: click the extension icon once, then Start');
         else setStatus(`capture error: ${msg.slice(0, 60)}`);
       }
@@ -98,6 +121,12 @@
   async function onFrame(frame) {
     C.lastError = '';
     C.lastFrameAt = Date.now();
+    if (hostMode()) {
+      C.captureOk = true;
+      C.captureNote = '';
+      if (C.hostActive) hostFingerprints(frame);
+      return;
+    }
     // Cheap change test on a 40x24 miniature against the last PROCESSED frame,
     // so slow drifts still accumulate into a change eventually.
     const mini = SP.capture.miniature(frame.imageData);
@@ -128,12 +157,18 @@
       recompute(); // matches only change when a tile changes state
     }
 
-    // Layout change check (auto grid only): a different tile count, seen twice.
+    // Layout change check (auto grid only): cards on a different lattice, seen
+    // twice (each level has its own card count and layout). A lattice that
+    // lies on the current one is the same board with a few cards not picked
+    // up (dark face-up pictures). Once the grid was learned from the cards,
+    // only another card lattice counts: face-up pictures mid-level can fool
+    // the fallback methods.
     if (changed && C.S.autoGrid && t - C.lastLayoutCheck > 4000) {
       C.lastLayoutCheck = t;
       const g = SP.grid.detect(frame.imageData);
       const anyGone = C.memory.tiles.some((x) => x.state === 'gone');
-      const differs = g && (g.rows !== C.grid.rows || g.cols !== C.grid.cols);
+      const trusted = g && (g.source === 'auto-cards' || C.grid.source !== 'auto-cards');
+      const differs = trusted && !SP.grid.sameLayout(C.grid, g);
       if (differs && (!anyGone || g.cells.length > C.grid.cells.length)) {
         if (++C.layoutVotes >= 2) { waitForBoard('new layout detected'); return; }
       } else C.layoutVotes = 0;
@@ -147,8 +182,9 @@
 
   // Watchdog: no frames means the helper is blind (tab hidden/covered,
   // capture failing). Say so in the panel instead of a frozen status.
-  setInterval(() => {
-    if (C.dead || !C.running || Date.now() - (C.lastFrameAt || 0) < 3000) return;
+  const watchdog = setInterval(() => {
+    // Host screen: the page itself is read, frames are optional.
+    if (C.dead || !C.running || hostMode() || Date.now() - (C.lastFrameAt || 0) < 3000) return;
     const hidden = document.visibilityState !== 'visible';
     const why = hidden
       ? 'the game tab is hidden or fully covered by another window. Keep it visible (e.g. Chatterino beside it, not on top).'
@@ -158,11 +194,241 @@
     if (SP.autoplay && SP.autoplay.paused) C.apNote = SP.autoplay.paused(why);
     renderUI();
   }, 1000);
+  C.cleanup.push(() => clearInterval(watchdog));
 
-  // AUTOPLAY-TEST: test auto-play on your own hosted game (src/autoplay.js)
+  // AUTOPLAY-TEST: optional auto-play of your own hosted game (does nothing without the auto-play module)
   function apTick() {
     if (!SP.autoplay || !SP.autoplay.tick) return;
     SP.autoplay.tick(C).then((note) => { if (note !== C.apNote) { C.apNote = note; renderUI(); } });
+  }
+  C.apTick = apTick; // AUTOPLAY-TEST: lets auto-play wake itself when the next guess is due
+
+  // ------------------------------------------------- host screen (page board)
+  // On streampairs.com the board is read from the page (hostboard.js): exact
+  // card boxes and numbers, every flip and match the moment it happens, and
+  // cards are followed when they move. No area, grid detection or OCR.
+  // Screenshots are only used to fingerprint complementary cards for the pair
+  // database (which the image pipeline uses on streams).
+
+  const HOST_AREA = { anchor: 'host', x: 0, y: 0, w: 1, h: 1, getRect: () => C.hostMem.matrixRect() };
+  const FLIP_MS = 900; // the game's card flip takes 0.8 s
+  let hostTimer = null, hostObs = null, hostObsTarget = null, hostQueued = false;
+
+  function hostMode() { return onHostSite && C.hostSeen; }
+
+  /** "deck/item" keys of the pairs already learned on the host screen (pair database). */
+  let dbKeysFor = null, dbKeys = new Set();
+  function learnedHostKeys() {
+    if (dbKeysFor !== C.learner.pairs) {
+      dbKeysFor = C.learner.pairs;
+      dbKeys = new Set(C.learner.pairs.map((e) => e.hostKey).filter(Boolean));
+    }
+    return dbKeys;
+  }
+
+  /**
+   * A face-up card of a complementary deck whose pair is not in the pair
+   * database yet: worth a screenshot to fingerprint it.
+   */
+  function needsPicture(t) {
+    // Only when the picture file could not be drawn (hostPictures).
+    return C.hostActive && C.hostMem.complementDeck && t.state === 'revealed' && !!t.figure && !t.fp && t.picFailed &&
+      !learnedHostKeys().has(SP.hostboard.hostKey(t));
+  }
+  C.needsPicture = needsPicture; // auto-play gives these cards a moment before the next guess
+
+  function hostNeedsFrames() {
+    return C.hostActive && C.hostMem.tiles.some(needsPicture);
+  }
+
+  function hostStart() {
+    if (!onHostSite || hostTimer) return;
+    hostTimer = setInterval(hostSync, 200);
+    hostSync();
+  }
+
+  function hostStop() {
+    clearInterval(hostTimer);
+    hostTimer = null;
+    if (hostObs) hostObs.disconnect();
+    hostObsTarget = null;
+  }
+
+  /**
+   * React to page changes right away (a flip can be on screen for well under
+   * a second), at most every 50 ms: found cards play an animation that
+   * mutates the board many times a second.
+   */
+  function queueHostSync() {
+    if (hostQueued) return;
+    hostQueued = true;
+    const wait = 50 - (Date.now() - C.lastSyncAt);
+    const run = () => { hostQueued = false; hostSync(); };
+    if (wait <= 0) queueMicrotask(run); else setTimeout(run, wait);
+  }
+
+  function watchBoard(matrix) {
+    if (hostObsTarget === matrix) return;
+    if (!hostObs) hostObs = new MutationObserver(queueHostSync);
+    hostObs.disconnect();
+    hostObs.observe(matrix, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'style'] });
+    hostObsTarget = matrix;
+  }
+
+  function hostSync() {
+    if (C.dead || !C.running || !onHostSite) return;
+    const now = Date.now();
+    C.lastSyncAt = now;
+    const snap = SP.hostboard.read();
+    if (!snap) {
+      const cont = autoContinue(now);
+      if (C.hostActive) {
+        // Level-complete / menu screen: the board left the page.
+        C.hostActive = false;
+        C.grid = null;
+        C.result = { known: [], half: [] };
+        C.summary = { known: [], half: [] };
+        overlay.renderTiles([], C.result, {});
+      }
+      if (C.hostSeen || cont) {
+        C.status = 'waiting for the next board…' + cont;
+        renderUI();
+        apTick();
+      } else if (!C.area) {
+        C.status = 'waiting for the game board…';
+        C.info = 'Start a game on this page. The board is read from the page, no area needed.';
+        renderUI();
+      }
+      return;
+    }
+    if (!C.hostSeen) {
+      C.hostSeen = true;
+      C.lastMini = null; // the image pipeline is off from now on
+    }
+    C.hostActive = true;
+    watchBoard(snap.matrix);
+    const m = C.hostMem;
+    const { events, newLevel, reason } = m.sync(snap, now);
+    if (newLevel) {
+      C.learner.resetLevel();
+      C.selected = [];
+      C.interactive = null;
+      C.info = 'Host screen: cards, numbers and pictures are read from the page.';
+      overlay.toast(`New level (${reason}): ${snap.rows}×${snap.cols} board read from the page`);
+    }
+    C.grid = m.grid;
+    overlay.place(m.matrixRect()); // also kept in place every animation frame (rafLoop)
+    if (newLevel || events.length) recompute();
+    hostPictures();
+    const left = m.tiles.filter((t) => t.state !== 'matched').length;
+    C.status = `page · ${snap.rows}×${snap.cols} · ${left} left`;
+    renderUI();
+    apTick();
+  }
+
+  /**
+   * Optional (popup: "Auto-continue"): press the game's Continue button on
+   * the level-complete screen, CONTINUE_AFTER_MS after it appears, so a run
+   * goes on without anyone at the host screen. Only that button (div.interval,
+   * the play icon): never the lobby's Start or the game-over Restart.
+   * Returns a note for the status line.
+   */
+  const CONTINUE_AFTER_MS = 3000;
+  const continued = new WeakSet();
+  let continueBtn = null, continueSeenAt = 0;
+  function autoContinue(now) {
+    if (!C.S.autoContinue) return '';
+    const icon = document.querySelector('div.interval button i.ic_play');
+    const btn = icon && icon.closest('button');
+    if (!btn || btn.disabled) { continueBtn = null; return ''; }
+    if (btn !== continueBtn) { continueBtn = btn; continueSeenAt = now; }
+    const wait = continueSeenAt + CONTINUE_AFTER_MS - now;
+    if (wait > 0) return ` · auto-continue in ${Math.ceil(wait / 1000)} s`;
+    if (!continued.has(btn)) { continued.add(btn); btn.click(); }
+    return ' · continuing…';
+  }
+
+  /**
+   * Fingerprint the cards of a complementary deck for the pair database,
+   * from the picture file the page shows on each face-up or solved card,
+   * drawn the way the game draws it (cover, rounded corners, backdrop).
+   * Measured against screenshots of rendered cards: same picture 3-6 apart
+   * (also after a blur like a stream's), different pictures 35 or more, so
+   * pairs saved this way are recognised on streams. Unlike a screenshot it
+   * works the moment a card is shown, even when auto-play solves the pair
+   * at once or the game flips the card back 1.4 s later.
+   */
+  const pictureFiles = new Map(); // url -> Promise<HTMLImageElement|null>
+  function loadPicture(url) {
+    if (!pictureFiles.has(url)) {
+      pictureFiles.set(url, new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => resolve(null);
+        img.src = url;
+      }));
+    }
+    return pictureFiles.get(url);
+  }
+
+  function hostPictures() {
+    const m = C.hostMem;
+    if (!m.complementDeck) return;
+    for (const t of m.tiles) {
+      if (!t.thumb || !t.figure || t.fp || t.picPending || t.picFailed) continue; // t.thumb = picture file URL
+      const key = SP.hostboard.hostKey(t);
+      if (m.learnedKeys.has(key) || learnedHostKeys().has(key)) continue;
+      t.picPending = true;
+      loadPicture(t.thumb).then((img) => {
+        t.picPending = false;
+        if (C.hostMem !== m || !m.tiles.includes(t) || t.fp) return;
+        try {
+          if (!img) throw new Error('picture did not load');
+          const r = t.el.getBoundingClientRect();
+          const cv = SP.hostboard.cardCanvas(img, r.width, r.height, SP.hostboard.backdropOf(t.el));
+          const px = SP.grid.cellToPx({ x: 0, y: 0, w: 1, h: 1 }, cv.width, cv.height, C.S.insetFrac);
+          t.fp = SP.hash.fingerprint(cv.getContext('2d').getImageData(0, 0, cv.width, cv.height), px);
+          t.pixThumb = SP.hash.thumbnail(cv, px, 48);
+        } catch (e) {
+          t.picFailed = true; // fall back to a screenshot while it is face-up (hostFingerprints)
+          return;
+        }
+        hostLearn();
+        renderUI();
+      });
+    }
+  }
+
+  /**
+   * Fallback when a picture file cannot be drawn: fingerprint the face-up
+   * card from a screenshot of the board, the way the image pipeline does on
+   * a stream.
+   */
+  function hostFingerprints(frame) {
+    const m = C.hostMem;
+    let added = 0;
+    for (const t of m.tiles) {
+      if (!needsPicture(t) || t.moving) continue;
+      // Face-up since before the screenshot was taken, with the flip finished.
+      if (frame.requestedAt - t.revealedAt < FLIP_MS) continue;
+      const r = SP.grid.cellToPx(t.cell, frame.width, frame.height, C.S.insetFrac);
+      t.fp = SP.hash.fingerprint(frame.imageData, r);
+      t.pixThumb = SP.hash.thumbnail(frame.canvas, r, 48);
+      added++;
+    }
+    if (added) hostLearn();
+  }
+
+  /** Save complementary pairs (both cards fingerprinted) to the pair database. */
+  function hostLearn() {
+    const m = C.hostMem;
+    for (const [a, b, key] of SP.hostboard.learnablePairs(m)) {
+      if (m.learnedKeys.has(key)) continue;
+      m.learnedKeys.add(key);
+      if (learnedHostKeys().has(key)) continue; // already in the database from an earlier game
+      C.learner.save('pairs', { i: a.i, fp: a.fp, thumb: a.pixThumb }, { i: b.i, fp: b.fp, thumb: b.pixThumb }, 'host', { hostKey: key })
+        .then(() => renderUI());
+    }
   }
 
   /** Forget the current board and wait until a new face-down board is visible. */
@@ -253,24 +519,34 @@
 
   function recompute() {
     if (!C.grid) { C.result = { known: [], half: [] }; C.summary = { known: [], half: [] }; return; }
+    if (C.hostActive) {
+      C.result = SP.hostboard.findPairs(C.hostMem);
+      C.summary = SP.matcher.summarize(C.result);
+      return;
+    }
     C.result = SP.matcher.findPairs(C.memory.rememberedTiles(),
       { pairs: C.learner.pairs, nonPairs: C.learner.nonPairs, levelIdentical: C.learner.stats.identical > 0 }, C.S, C.memory.tiles);
     C.summary = SP.matcher.summarize(C.result);
   }
 
   function renderUI(frame) {
+    const learnNote = C.hostActive && C.hostMem.complementDeck ? C.captureNote : '';
     overlay.renderPanel({
       status: C.status, running: C.running, mode: C.S.mode, interactive: C.interactive,
-      debug: C.S.debug, info: [C.info, C.apNote].filter(Boolean).join(' · '), // apNote: AUTOPLAY-TEST
+      debug: C.S.debug, info: [C.info, learnNote, C.apNote].filter(Boolean).join(' · '), // apNote: AUTOPLAY-TEST
       summary: C.summary, selected: C.selected,
     });
     if (C.grid) overlay.renderTiles(C.memory.tiles, C.result, { interactive: !!C.interactive, selected: C.selected });
     if (C.S.debug && C.grid) {
       const m = C.memory;
-      overlay.renderDebug(m.tiles, frame || C.lastFrame, C.S,
-        `grid ${C.grid.rows}×${C.grid.cols} (${C.grid.source}) · bg rgb(${(m.bg || []).map((v) => v | 0).join(',')}) · ` +
-        `capture: ${capturer.source || '-'}${capturer.videoTainted ? ' (video tainted)' : ''} · learned pairs ${C.learner.pairs.length}` +
-        ` · this level: ${C.learner.stats.identical} identical / ${C.learner.stats.complement} complement matches`);
+      const info = C.hostActive
+        ? `board read from the page ${C.grid.rows}×${C.grid.cols} · deck ${m.identicalDeck ? 'identical' : m.complementDeck ? 'complementary' : 'not known yet'}` +
+          ` · screenshots ${C.captureOk === false ? 'blocked' : C.captureOk ? 'ok' : 'not needed yet'}` +
+          ` · pairs saved this level ${m.learnedKeys.size} · learned pairs ${C.learner.pairs.length}`
+        : `grid ${C.grid.rows}×${C.grid.cols} (${C.grid.source}) · bg rgb(${(m.bg || []).map((v) => v | 0).join(',')}) · ` +
+          `capture: ${capturer.source || '-'}${capturer.videoTainted ? ' (video tainted)' : ''} · learned pairs ${C.learner.pairs.length}` +
+          ` · this level: ${C.learner.stats.identical} identical / ${C.learner.stats.complement} complement matches`;
+      overlay.renderDebug(m.tiles, frame || C.lastFrame, C.S, info);
     }
   }
 
@@ -293,7 +569,13 @@
         if (C.info.startsWith('Old extension copy')) { C.info = ''; renderUI(); }
       }
     }
-    overlay.place(SP.capture.areaViewportRect(C.area));
+    if (hostMode()) {
+      // Cards slide to new places now and then: follow them smoothly.
+      if (C.hostActive && C.hostMem.anyMoving && C.hostMem.refreshCells()) {
+        overlay.renderTiles(C.hostMem.tiles, C.result, { interactive: false, selected: [] });
+      }
+      overlay.place(C.hostActive ? C.hostMem.matrixRect() : null);
+    } else overlay.place(SP.capture.areaViewportRect(C.area));
     requestAnimationFrame(rafLoop);
   }
   function ensureRaf() { if (!C.rafOn) { C.rafOn = true; requestAnimationFrame(rafLoop); } }
@@ -301,24 +583,35 @@
   // ---------------------------------------------------------------- actions
 
   function start() {
-    if (!C.area) { overlay.toast('Select the board area first'); return false; }
+    // The host screen needs no area: the board is found on the page.
+    if (!C.area && !onHostSite) { overlay.toast('Select the board area first'); return false; }
     C.running = true;
     C.lastFrameAt = Date.now(); // grace period for the watchdog
+    // Load the pair database now, not on every page load: most pages these
+    // scripts run on (any Twitch/YouTube/Kick page) never start scanning.
+    C.learner.refresh().then(() => { recompute(); renderUI(); });
     overlay.setPanelVisible(C.S.showPanel);
     overlay.setDebugVisible(C.S.debug);
     ensureRaf();
     capturer.start();
     setStatus('starting…');
+    hostStart();
     return true;
   }
 
   function stop() {
     C.running = false;
     capturer.stop();
+    hostStop();
     setStatus('stopped');
   }
 
   function newLevel() {
+    if (hostMode()) {
+      C.hostMem.forceReset = true;
+      if (!C.running) start(); else hostSync();
+      return;
+    }
     C.grid = null; // next frame calls tryStartLevel()
     C.forceStart = true;
     C.lastMini = null;
@@ -327,6 +620,11 @@
 
   async function selectArea() {
     overlay.ensure();
+    if (onHostSite && SP.hostboard.read()) {
+      overlay.toast('Board found on the page: no area needed. Scanning started.', 3500);
+      start();
+      return;
+    }
     const r = await SP.selectArea(overlay.root);
     if (!r) { overlay.toast('Selection cancelled'); return; }
     C.area = SP.capture.rectToArea(r);
@@ -338,7 +636,7 @@
   }
 
   function showArea(ms = 3000) {
-    if (!C.area) { overlay.toast('No board area saved for this site'); return; }
+    if (!C.area && !C.hostActive) { overlay.toast('No board area saved for this site'); return; }
     ensureRaf();
     overlay.showArea(true);
     clearTimeout(C.areaTimer);
@@ -374,6 +672,7 @@
     if (name === 'toggleRun') C.running ? stop() : start();
     else if (name === 'newLevel') newLevel();
     else if (name === 'teach' || name === 'edit') {
+      if (C.hostActive) { overlay.toast('Not needed here: numbers and pairs are read from the page.'); return; }
       C.interactive = C.interactive === name ? null : name;
       C.selected = [];
       if (C.interactive === 'teach') overlay.toast('Teach: click the two tiles of a pair (they must be face-up or remembered)');
@@ -420,32 +719,38 @@
 
   // ---------------------------------------------------------------- messaging
 
-  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-    if (!msg || msg.to !== 'content') return;
+  // Popup -> this tab. Removed again on shutdown, so a copy left over from
+  // before an extension update can't answer in the new copy's place.
+  function onRuntimeMessage(msg, sender, sendResponse) {
+    if (!msg || msg.to !== 'content' || C.dead) return false;
+    if (!sender || sender.id !== chrome.runtime.id) return false;
     (async () => {
       switch (msg.type) {
         case 'ping': return { ok: true };
         case 'getStatus': return {
           host, hasArea: !!C.area, area: C.area, running: C.running, status: C.status, info: C.info,
+          hostSite: onHostSite, hostMode: C.hostActive,
           grid: C.grid ? { rows: C.grid.rows, cols: C.grid.cols, source: C.grid.source } : null,
           summary: C.summary, interactive: C.interactive, hasVideo: !!SP.capture.findVideo(),
         };
         case 'selectArea': selectArea(); return { ok: true };
-        case 'showArea': showArea(); return { ok: !!C.area };
+        case 'showArea': showArea(); return { ok: !!C.area || C.hostActive };
         case 'resetArea': await resetArea(); return { ok: true };
         case 'start': return { ok: start() };
         case 'stop': stop(); return { ok: true };
         case 'newLevel': newLevel(); return { ok: true };
-        case 'regrid': C.grid = null; C.forceStart = true; return { ok: true };
-        case 'action': onAction(msg.name); return { ok: true };
+        case 'regrid':
+          if (hostMode()) { C.hostMem.forceReset = true; hostSync(); } else { C.grid = null; C.forceStart = true; }
+          return { ok: true };
+        case 'action': onAction(String(msg.name || '')); return { ok: true };
         default: return { error: 'unknown message' };
       }
     })().then(sendResponse, (e) => sendResponse({ error: String(e) }));
     return true;
-  });
+  }
 
-  chrome.storage.onChanged.addListener((changes, areaName) => {
-    if (areaName !== 'local') return;
+  function onStorageChanged(changes, areaName) {
+    if (areaName !== 'local' || C.dead) return;
     if (changes.settings) {
       const prev = C.S;
       C.S = { ...SP.DEFAULT_SETTINGS, ...(changes.settings.newValue || {}) };
@@ -456,19 +761,94 @@
       recompute();
       renderUI();
     }
-    if (changes.dbVersion) C.learner.refresh().then(() => { recompute(); renderUI(); });
+    // The pair database is only loaded while scanning (see start()).
+    if (changes.dbVersion && C.running) C.learner.refresh().then(() => { recompute(); renderUI(); });
     if (changes[AREA_KEY]) { C.area = changes[AREA_KEY].newValue || null; C.grid = null; }
+  }
+
+  // Forget the last frame when the tab comes back, so the next one is analysed in full.
+  function onVisibility() { if (document.visibilityState === 'visible') C.lastMini = null; }
+
+  chrome.runtime.onMessage.addListener(onRuntimeMessage);
+  chrome.storage.onChanged.addListener(onStorageChanged);
+  document.addEventListener('visibilitychange', onVisibility);
+  window.addEventListener('stream-pairs-helper:shutdown', shutdown);
+  C.cleanup.push(() => {
+    try { chrome.runtime.onMessage.removeListener(onRuntimeMessage); } catch (e) { /* disconnected */ }
+    try { chrome.storage.onChanged.removeListener(onStorageChanged); } catch (e) { /* disconnected */ }
+    document.removeEventListener('visibilitychange', onVisibility);
+    window.removeEventListener('stream-pairs-helper:shutdown', shutdown);
   });
 
-  // Pause analysis while the tab is hidden; capture() already skips frames.
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') C.lastMini = null; });
-
-  window.addEventListener('stream-pairs-helper:shutdown', shutdown);
+  // DEV-ONLY:BEGIN
+  // ------------------------------------------------------------ developer bridge
+  // Unpacked (developer) installs only, on the host screen only, and removed
+  // from release builds by store/build.mjs: a test driver running in the page
+  // can reload the extension and start or stop scanning without the toolbar
+  // popup. The page dispatches
+  //   new CustomEvent('stream-pairs-helper:dev', { detail: '{"cmd":"reload"}' })
+  // and gets the answer as a JSON string in 'stream-pairs-helper:dev-reply'.
+  const DEV_RESUME_KEY = 'devResumeAt';
+  const devBuild = (() => { try { return !('update_url' in chrome.runtime.getManifest()); } catch (e) { return false; } })();
+  if (devBuild && onHostSite) {
+    const reply = (o) => window.dispatchEvent(new CustomEvent('stream-pairs-helper:dev-reply', { detail: JSON.stringify(o) }));
+    const onDev = async (e) => {
+      if (C.dead || !alive()) return;
+      let m = {};
+      try { m = JSON.parse(String(e.detail || '{}')); } catch (err) { return; }
+      try {
+        switch (m.cmd) {
+          case 'reload':
+            await chrome.storage.local.set({ [DEV_RESUME_KEY]: C.running ? Date.now() : 0 });
+            reply({ ok: true, reloading: true });
+            chrome.runtime.sendMessage({ type: 'dev:reload' }).catch(() => {});
+            return;
+          case 'start': reply({ ok: start() }); return;
+          case 'stop': stop(); reply({ ok: true }); return;
+          case 'settings': {
+            const patch = {};
+            for (const [k, v] of Object.entries(m.patch || {})) if (k in SP.DEFAULT_SETTINGS) patch[k] = v;
+            reply({ ok: true, settings: await SP.saveSettings(patch) });
+            return;
+          }
+          case 'autoplay': { // switch auto-play on/off (the token stays as it is)
+            const cur = (await chrome.storage.local.get('autoplay')).autoplay || {};
+            await chrome.storage.local.set({ autoplay: { ...cur, enabled: !!m.enabled } });
+            reply({ ok: true, enabled: !!m.enabled });
+            return;
+          }
+          case 'status': {
+            const hm = C.hostMem;
+            const figs = hm.tiles.filter((t) => t.figure && t.state !== 'matched').map((t) => t.figure);
+            const memory = {
+              level: hm.levelId, tiles: hm.tiles.length, identical: hm.identicalDeck, complement: hm.complementDeck,
+              seen: hm.tiles.filter((t) => t.figure).length, matched: hm.tiles.filter((t) => t.state === 'matched').length,
+              faceUp: hm.tiles.filter((t) => t.state === 'revealed').length, moving: hm.tiles.filter((t) => t.moving).length,
+              known: C.result.known.length, half: C.result.half.length, dupFigures: figs.length - new Set(figs).size,
+              sample: figs.slice(0, 6),
+            };
+            reply({ ok: true, running: C.running, hostMode: C.hostActive, status: C.status, info: C.info, pairs: C.learner.pairs.length, memory, settings: C.S });
+            return;
+          }
+          default: reply({ ok: false, error: 'unknown command' });
+        }
+      } catch (err) { reply({ ok: false, error: String(err) }); }
+    };
+    window.addEventListener('stream-pairs-helper:dev', onDev);
+    C.cleanup.push(() => window.removeEventListener('stream-pairs-helper:dev', onDev));
+  }
+  // DEV-ONLY:END
 
   (async () => {
     C.S = await SP.loadSettings();
-    const st = await chrome.storage.local.get(AREA_KEY);
-    C.area = st[AREA_KEY] || null;
-    await C.learner.refresh();
+    C.area = (await chrome.storage.local.get(AREA_KEY))[AREA_KEY] || null;
+    // DEV-ONLY:BEGIN
+    // Scanning was running when the developer bridge reloaded the extension: carry on.
+    const resumeAt = (await chrome.storage.local.get(DEV_RESUME_KEY))[DEV_RESUME_KEY];
+    if (devBuild && onHostSite && resumeAt && Date.now() - resumeAt < 60000) {
+      await chrome.storage.local.remove(DEV_RESUME_KEY);
+      if (!C.dead && !C.running) start();
+    }
+    // DEV-ONLY:END
   })();
 })();

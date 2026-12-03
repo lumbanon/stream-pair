@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Preview</title>
+  <!-- Loads an extension page (?page=popup/popup.html) with the fake chrome API from stub.js. -->
+  <script>
+    // Inline on purpose: this preview page is not part of the extension.
+    (() => {
+      const q = new URLSearchParams(location.search);
+      const page = q.get('page') || 'popup/popup.html';
+      if (!/^[\w/.-]+\.html$/.test(page) || page.includes('..')) throw new Error('bad page');
+      const x = new XMLHttpRequest();
+      x.open('GET', `/chrome-extension/${page}`, false);
+      x.send();
+      const dir = page.slice(0, page.lastIndexOf('/') + 1);
+      const html = x.responseText.replace('<head>', `<head><base href="/chrome-extension/${dir}">` +
+        '<script src="/store/preview/art.js"><\/script><script src="/store/preview/stub.js"><\/script>');
+      document.open();
+      document.write(html);
+      document.close();
+    })();
+  </script>
+</head>
+<body></body>
+</html>
