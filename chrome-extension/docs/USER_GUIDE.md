@@ -1,6 +1,6 @@
 # Stream Pairs Helper: user guide
 
-Stream Pairs Helper is a Chrome extension that remembers every card revealed in a game of
+Stream Pairs Helper is a browser extension for Microsoft Edge and Google Chrome that remembers every card revealed in a game of
 Stream Pairs and tells you which pairs you can guess. It is an unofficial fan-made tool,
 not made or endorsed by the makers of Stream Pairs.
 
@@ -17,15 +17,25 @@ The same guide is inside the extension: click the helper's icon, then **Help**.
 
 ## Install
 
-You need Google Chrome 116 or newer on a computer.
+You need Microsoft Edge or Google Chrome, version 116 or newer, on a computer.
 
-**From the Chrome Web Store:** open the helper's page in the store, click **Add to
-Chrome**, then **Add extension**. A welcome page opens with these instructions.
+**Microsoft Edge:** install it from the Microsoft Edge Add-ons store: open the helper's
+page there and click **Get**. A welcome page opens with these instructions. Edge keeps it
+up to date by itself.
 
-**From the source (for testers):**
-1. Download the repository and unzip it.
-2. Open `chrome://extensions` and switch on **Developer mode** (top right).
-3. Click **Load unpacked** and choose the `chrome-extension` folder.
+**Google Chrome (from GitHub):**
+1. Go to <https://github.com/lumbanon/stream-pair/releases/latest> and download
+   `stream-pairs-helper-<version>.zip` under **Assets**.
+2. Unzip it into a folder you will keep (for example `DocumentsStream Pairs Helper`).
+   Chrome loads the extension from that folder, so don't delete or move it.
+3. Open `chrome://extensions` and switch on **Developer mode** (top right).
+4. Click **Load unpacked** and choose the unzipped folder (the one with `manifest.json` in it).
+
+Installed this way, Chrome doesn't update the helper by itself. To update: download the
+new zip, unzip it over the same folder, and press the reload button on the helper's card
+in `chrome://extensions`. Your settings and pair database are kept. Chrome may show a
+notice about developer-mode extensions when it starts; that is normal for extensions not
+installed from the Chrome Web Store.
 
 Then pin the helper: click the puzzle-piece icon next to the address bar, then the pin
 next to **Stream Pairs Helper**.
@@ -71,7 +81,7 @@ review, delete, export and import pairs.
 - A wrong pair in the pair database makes the helper suggest wrong guesses: delete it there.
 
 ### Settings
-Settings are saved in Chrome and kept across restarts and updates.
+Settings are saved in your browser and kept across restarts and updates.
 - **Theme:** light, dark, or the same as your system.
 - **Grid:** the helper finds the rows and columns by itself. If it gets them wrong, press
   **Find again**, or switch it off and enter them.
@@ -128,8 +138,8 @@ To read the game board on those pages. It does not run on any other site.
 Yes. If you change the player size a lot, select the board area again.
 
 **Does it work in other browsers?**
-It is made for Google Chrome 116 or newer. Other Chromium browsers such as Edge or Brave
-may work, but are not tested.
+It works in Microsoft Edge and Google Chrome, version 116 or newer. Other Chromium
+browsers such as Brave may work, but are not tested.
 
 **Will updates delete my pair database or settings?**
 No. Only removing the extension deletes them. Export the pair database first if you want
@@ -155,7 +165,7 @@ cards from the last level.
 
 **Nothing happens while the tab is in the background.**
 The helper reads what is on screen, so keep the stream (or your host screen) as the
-visible tab while you play. Chrome also slows down pages in background tabs.
+visible tab while you play. Browsers also slow down pages in background tabs.
 
 **Auto-play doesn't post.**
 Check the line under Auto-play in the popup and press **Test chat**. If Twitch says the
@@ -163,8 +173,8 @@ token is invalid or expired, make a new token and save it. Auto-play only runs o
 streampairs.com host screen.
 
 **Something stopped working after an update.**
-Reload the tab. If that doesn't help, open `chrome://extensions`, switch the helper off
-and on again, and reload the tab.
+Reload the tab. If that doesn't help, open `edge://extensions` (or `chrome://extensions`),
+switch the helper off and on again, and reload the tab.
 
 ## Privacy and your data
 
@@ -175,11 +185,11 @@ sent to the developer.
 To delete your data:
 - **Pair database:** open it and press **Delete everything**.
 - **Twitch token:** **Remove token** under Auto-play in the popup.
-- **Everything:** remove the extension from Chrome. Chrome deletes all of its data.
+- **Everything:** remove the extension from your browser, which deletes all of its data.
 
 ## Support
 
 Found a bug or have an idea? Open an issue at
 <https://github.com/lumbanon/stream-pair/issues>. Include the helper's version (shown at
-the bottom of the popup), your Chrome version, the site, and what you saw. Never post
+the bottom of the popup), your browser and its version, the site, and what you saw. Never post
 your Twitch token.

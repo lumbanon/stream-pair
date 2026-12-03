@@ -184,6 +184,16 @@ for (const rel of ownFiles) {
   }
 }
 
+// Microsoft Edge Add-ons refuses a package that contains a compressed file.
+for (const rel of allFiles(STAGE)) {
+  const head = Buffer.alloc(4);
+  const fd = fs.openSync(path.join(STAGE, rel), 'r');
+  fs.readSync(fd, head, 0, 4, 0);
+  fs.closeSync(fd);
+  const gzip = head[0] === 0x1f && head[1] === 0x8b, zip = head.readUInt32LE(0) === 0x04034b50;
+  if (/.(gz|zip|tgz|br|7z|rar|crx|xpi)$/i.test(rel) || gzip || zip) fail(`${rel} is a compressed file: Edge Add-ons refuses those`);
+}
+
 // Every script of our own must still parse.
 function jsFiles(dir, rel = '') {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((ent) => {

@@ -57,7 +57,7 @@ for (const variant of [[], ['--no-autoplay']]) {
     assert.ok(names.every((n) => !n.includes('\\')), 'forward slashes only');
     assert.ok(!names.some((n) => n.endsWith('.md') || n.startsWith('test/') || n.startsWith('docs/')), 'no docs or tests');
     for (const n of ['popup/popup.html', 'welcome/welcome.html', 'gallery/gallery.html', 'ui/theme.css', 'icons/icon32.png',
-      'vendor/tesseract/lang/eng.traineddata.gz']) assert.ok(names.includes(n), n);
+      'vendor/tesseract/lang/eng.traineddata']) assert.ok(names.includes(n), n);
     assert.equal(names.includes('src/autoplay.js'), autoplay);
 
     const manifest = JSON.parse(files['manifest.json']);

@@ -2,7 +2,7 @@
 
 *Effective 3 December 2026*
 
-Stream Pairs Helper is a Chrome extension that helps you remember the cards revealed in a
+Stream Pairs Helper is a browser extension for Microsoft Edge and Google Chrome that helps you remember the cards revealed in a
 game of Stream Pairs, and can play your own hosted game for you. It is an unofficial tool
 and is not made or endorsed by the makers of Stream Pairs.
 
@@ -82,7 +82,7 @@ uploaded. The export contains the pair database only, never your Twitch token.
 - To put your settings back to their defaults, press **Restore default settings** in the
   popup's settings.
 - To delete everything, including your settings, board areas and Twitch token, remove the
-  extension from Chrome. Chrome deletes all of its stored data.
+  extension from your browser, which deletes all of its stored data.
 
 ## Permissions
 
