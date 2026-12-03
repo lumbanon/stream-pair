@@ -134,6 +134,16 @@ async function main() {
   await popup.shot('popup');
   check('popup: no errors', popup.errors().length === 0, popup.errors().join(' | '));
 
+  // ---- OCR: the bundled Tesseract reads a drawn number (service worker -> offscreen document)
+  const ocr = await popup.evaluate(`(async () => {
+    const c = document.createElement('canvas'); c.width = 120; c.height = 64;
+    const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 120, 64);
+    g.fillStyle = '#000'; g.font = 'bold 44px Arial'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('27', 60, 34);
+    return chrome.runtime.sendMessage({ type: 'ocr', images: [c.toDataURL('image/png')] });
+  })()`);
+  const read = ocr && ocr.results && ocr.results[0] ? ocr.results[0].text : '';
+  check('OCR reads a card number', read === '27', JSON.stringify(ocr).slice(0, 160));
+
   // ---- pair database and help pages
   for (const [name, rel, probe] of [
     ['pair-database', 'gallery/gallery.html', `document.getElementById('pairCount').textContent`],

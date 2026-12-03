@@ -410,4 +410,5 @@ permissions, no `externally_connectable`, no `web_accessible_resources`. Two not
 ## Third-party
 `vendor/tesseract/` contains [Tesseract.js](https://github.com/naptha/tesseract.js) 5.1.1
 and tesseract.js-core 5.1.1 (Apache-2.0, see `vendor/tesseract/LICENSE`), plus the
-`eng` LSTM `best_int` traineddata from `@tesseract.js-data/eng`.
+`eng` LSTM `best_int` traineddata from `@tesseract.js-data/eng`, stored uncompressed
+(Edge Add-ons refuses packages that contain compressed files).

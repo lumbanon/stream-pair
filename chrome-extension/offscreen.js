@@ -12,7 +12,7 @@ function getWorker() {
         corePath: chrome.runtime.getURL('vendor/tesseract/core/'),
         langPath: chrome.runtime.getURL('vendor/tesseract/lang'),
         workerBlobURL: false,
-        gzip: true,
+        gzip: false, // the language file ships uncompressed: Edge Add-ons refuses compressed files in a package
         cacheMethod: 'none',
       });
       await worker.setParameters({
