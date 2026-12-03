@@ -55,6 +55,9 @@ async function recognizeAll(images) {
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || msg.target !== 'offscreen' || msg.type !== 'ocr') return false;
+  // Jobs come only from the service worker, which checks them first; never
+  // straight from a content script (those carry a tab).
+  if (!sender || sender.id !== chrome.runtime.id || sender.tab) return false;
   // Serialise jobs: one worker, one recognition at a time.
   queue = queue.then(() => recognizeAll(msg.images || []))
     .then((results) => sendResponse({ results }), (e) => sendResponse({ error: String((e && e.message) || e) }));

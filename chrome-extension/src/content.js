@@ -1,5 +1,6 @@
 // Controller: wires capture -> grid/OCR -> memory -> learner -> matcher -> overlay,
-// and answers popup messages. Never types or sends anything into chat.
+// and answers popup messages. Typing guesses into chat is the job of the optional
+// auto-play module (own channel only); this file only reads the board.
 (() => {
   const SP = globalThis.SP;
   if (!SP) return;
@@ -53,6 +54,7 @@
     lastError: '',
     rafOn: false,
     dead: false,
+    cleanup: [],           // listeners to remove when this copy shuts down
   };
   SP.controller = C;
 
@@ -64,7 +66,7 @@
     capturer.stop();
     hostStop();
     overlay.destroy();
-    window.removeEventListener('stream-pairs-helper:shutdown', shutdown);
+    for (const fn of C.cleanup.splice(0)) { try { fn(); } catch (e) { /* already gone */ } }
   }
   C.shutdown = () => shutdown();
 
@@ -99,7 +101,7 @@
       }
       if (msg !== C.lastError) {
         C.lastError = msg;
-        console.warn('[Stream Pairs Helper]', msg);
+        if (C.S.debug) console.warn('[Stream Pairs Helper]', msg);
         if (/activeTab|permission|Cannot access/i.test(msg)) setStatus('capture blocked: click the extension icon once, then Start');
         else setStatus(`capture error: ${msg.slice(0, 60)}`);
       }
@@ -180,7 +182,7 @@
 
   // Watchdog: no frames means the helper is blind (tab hidden/covered,
   // capture failing). Say so in the panel instead of a frozen status.
-  setInterval(() => {
+  const watchdog = setInterval(() => {
     // Host screen: the page itself is read, frames are optional.
     if (C.dead || !C.running || hostMode() || Date.now() - (C.lastFrameAt || 0) < 3000) return;
     const hidden = document.visibilityState !== 'visible';
@@ -192,8 +194,9 @@
     if (SP.autoplay && SP.autoplay.paused) C.apNote = SP.autoplay.paused(why);
     renderUI();
   }, 1000);
+  C.cleanup.push(() => clearInterval(watchdog));
 
-  // AUTOPLAY-TEST: test auto-play on your own hosted game (src/autoplay.js)
+  // AUTOPLAY-TEST: optional auto-play of your own hosted game (does nothing without the auto-play module)
   function apTick() {
     if (!SP.autoplay || !SP.autoplay.tick) return;
     SP.autoplay.tick(C).then((note) => { if (note !== C.apNote) { C.apNote = note; renderUI(); } });
@@ -584,6 +587,9 @@
     if (!C.area && !onHostSite) { overlay.toast('Select the board area first'); return false; }
     C.running = true;
     C.lastFrameAt = Date.now(); // grace period for the watchdog
+    // Load the pair database now, not on every page load: most pages these
+    // scripts run on (any Twitch/YouTube/Kick page) never start scanning.
+    C.learner.refresh().then(() => { recompute(); renderUI(); });
     overlay.setPanelVisible(C.S.showPanel);
     overlay.setDebugVisible(C.S.debug);
     ensureRaf();
@@ -713,8 +719,11 @@
 
   // ---------------------------------------------------------------- messaging
 
-  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-    if (!msg || msg.to !== 'content') return;
+  // Popup -> this tab. Removed again on shutdown, so a copy left over from
+  // before an extension update can't answer in the new copy's place.
+  function onRuntimeMessage(msg, sender, sendResponse) {
+    if (!msg || msg.to !== 'content' || C.dead) return false;
+    if (!sender || sender.id !== chrome.runtime.id) return false;
     (async () => {
       switch (msg.type) {
         case 'ping': return { ok: true };
@@ -733,15 +742,15 @@
         case 'regrid':
           if (hostMode()) { C.hostMem.forceReset = true; hostSync(); } else { C.grid = null; C.forceStart = true; }
           return { ok: true };
-        case 'action': onAction(msg.name); return { ok: true };
+        case 'action': onAction(String(msg.name || '')); return { ok: true };
         default: return { error: 'unknown message' };
       }
     })().then(sendResponse, (e) => sendResponse({ error: String(e) }));
     return true;
-  });
+  }
 
-  chrome.storage.onChanged.addListener((changes, areaName) => {
-    if (areaName !== 'local') return;
+  function onStorageChanged(changes, areaName) {
+    if (areaName !== 'local' || C.dead) return;
     if (changes.settings) {
       const prev = C.S;
       C.S = { ...SP.DEFAULT_SETTINGS, ...(changes.settings.newValue || {}) };
@@ -752,22 +761,33 @@
       recompute();
       renderUI();
     }
-    if (changes.dbVersion) C.learner.refresh().then(() => { recompute(); renderUI(); });
+    // The pair database is only loaded while scanning (see start()).
+    if (changes.dbVersion && C.running) C.learner.refresh().then(() => { recompute(); renderUI(); });
     if (changes[AREA_KEY]) { C.area = changes[AREA_KEY].newValue || null; C.grid = null; }
+  }
+
+  // Forget the last frame when the tab comes back, so the next one is analysed in full.
+  function onVisibility() { if (document.visibilityState === 'visible') C.lastMini = null; }
+
+  chrome.runtime.onMessage.addListener(onRuntimeMessage);
+  chrome.storage.onChanged.addListener(onStorageChanged);
+  document.addEventListener('visibilitychange', onVisibility);
+  window.addEventListener('stream-pairs-helper:shutdown', shutdown);
+  C.cleanup.push(() => {
+    try { chrome.runtime.onMessage.removeListener(onRuntimeMessage); } catch (e) { /* disconnected */ }
+    try { chrome.storage.onChanged.removeListener(onStorageChanged); } catch (e) { /* disconnected */ }
+    document.removeEventListener('visibilitychange', onVisibility);
+    window.removeEventListener('stream-pairs-helper:shutdown', shutdown);
   });
 
-  // Pause analysis while the tab is hidden; capture() already skips frames.
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') C.lastMini = null; });
-
-  window.addEventListener('stream-pairs-helper:shutdown', shutdown);
-
+  // DEV-ONLY:BEGIN
   // ------------------------------------------------------------ developer bridge
-  // Unpacked (developer) installs only, on the host screen only: a test driver
-  // running in the page can reload the extension and start or stop scanning
-  // without the toolbar popup. The page dispatches
+  // Unpacked (developer) installs only, on the host screen only, and removed
+  // from release builds by store/build.mjs: a test driver running in the page
+  // can reload the extension and start or stop scanning without the toolbar
+  // popup. The page dispatches
   //   new CustomEvent('stream-pairs-helper:dev', { detail: '{"cmd":"reload"}' })
   // and gets the answer as a JSON string in 'stream-pairs-helper:dev-reply'.
-  // Store installs (which have an update_url) never listen.
   const DEV_RESUME_KEY = 'devResumeAt';
   const devBuild = (() => { try { return !('update_url' in chrome.runtime.getManifest()); } catch (e) { return false; } })();
   if (devBuild && onHostSite) {
@@ -791,13 +811,19 @@
             reply({ ok: true, settings: await SP.saveSettings(patch) });
             return;
           }
+          case 'autoplay': { // switch auto-play on/off (the token stays as it is)
+            const cur = (await chrome.storage.local.get('autoplay')).autoplay || {};
+            await chrome.storage.local.set({ autoplay: { ...cur, enabled: !!m.enabled } });
+            reply({ ok: true, enabled: !!m.enabled });
+            return;
+          }
           case 'status': {
-            const m = C.hostMem;
-            const figs = m.tiles.filter((t) => t.figure && t.state !== 'matched').map((t) => t.figure);
+            const hm = C.hostMem;
+            const figs = hm.tiles.filter((t) => t.figure && t.state !== 'matched').map((t) => t.figure);
             const memory = {
-              level: m.levelId, tiles: m.tiles.length, identical: m.identicalDeck, complement: m.complementDeck,
-              seen: m.tiles.filter((t) => t.figure).length, matched: m.tiles.filter((t) => t.state === 'matched').length,
-              faceUp: m.tiles.filter((t) => t.state === 'revealed').length, moving: m.tiles.filter((t) => t.moving).length,
+              level: hm.levelId, tiles: hm.tiles.length, identical: hm.identicalDeck, complement: hm.complementDeck,
+              seen: hm.tiles.filter((t) => t.figure).length, matched: hm.tiles.filter((t) => t.state === 'matched').length,
+              faceUp: hm.tiles.filter((t) => t.state === 'revealed').length, moving: hm.tiles.filter((t) => t.moving).length,
               known: C.result.known.length, half: C.result.half.length, dupFigures: figs.length - new Set(figs).size,
               sample: figs.slice(0, 6),
             };
@@ -809,18 +835,20 @@
       } catch (err) { reply({ ok: false, error: String(err) }); }
     };
     window.addEventListener('stream-pairs-helper:dev', onDev);
-    window.addEventListener('stream-pairs-helper:shutdown', () => window.removeEventListener('stream-pairs-helper:dev', onDev));
+    C.cleanup.push(() => window.removeEventListener('stream-pairs-helper:dev', onDev));
   }
+  // DEV-ONLY:END
 
   (async () => {
     C.S = await SP.loadSettings();
-    const st = await chrome.storage.local.get([AREA_KEY, DEV_RESUME_KEY]);
-    C.area = st[AREA_KEY] || null;
-    await C.learner.refresh();
+    C.area = (await chrome.storage.local.get(AREA_KEY))[AREA_KEY] || null;
+    // DEV-ONLY:BEGIN
     // Scanning was running when the developer bridge reloaded the extension: carry on.
-    if (devBuild && onHostSite && st[DEV_RESUME_KEY] && Date.now() - st[DEV_RESUME_KEY] < 60000) {
+    const resumeAt = (await chrome.storage.local.get(DEV_RESUME_KEY))[DEV_RESUME_KEY];
+    if (devBuild && onHostSite && resumeAt && Date.now() - resumeAt < 60000) {
       await chrome.storage.local.remove(DEV_RESUME_KEY);
       if (!C.dead && !C.running) start();
     }
+    // DEV-ONLY:END
   })();
 })();

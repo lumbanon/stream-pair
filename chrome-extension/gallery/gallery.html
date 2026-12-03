@@ -1,43 +1,71 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Stream Pairs: Pair Database</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pair database · Stream Pairs Helper</title>
+  <script src="../ui/theme.js"></script>
+  <link rel="stylesheet" href="../ui/theme.css">
   <link rel="stylesheet" href="gallery.css">
 </head>
 <body>
-  <header>
-    <h1>Pair database</h1>
-    <div class="actions">
-      <button id="export">Export JSON</button>
-      <label class="btn">Import JSON<input type="file" id="import" accept="application/json,.json" hidden></label>
-      <button id="clearNon">Clear non-pairs</button>
-      <button id="clearAll" class="danger">Delete everything</button>
+  <header class="top">
+    <img src="../icons/icon48.png" alt="" width="36" height="36">
+    <div class="title">
+      <h1>Pair database</h1>
+      <p class="muted">Pairs the helper has learned, stored in this browser only.</p>
     </div>
+    <nav class="links"><a href="#" id="help">Help</a></nav>
   </header>
-  <p class="muted">
-    Pairs are learned automatically whenever both tiles of a guess end up matched, or saved by you in Teach mode.
-    Delete anything wrong: a bad entry can make the helper suggest wrong pairs. Everything is stored locally in this browser.
-  </p>
-  <div id="msg" class="muted"></div>
 
-  <h2>Learned pairs <span id="pairCount" class="muted"></span></h2>
-  <div class="filter">
-    <label>Sort
-      <select id="sort">
-        <option value="updated">Recently seen</option>
-        <option value="times">Times seen</option>
-        <option value="created">Created</option>
-      </select>
-    </label>
-  </div>
-  <div id="pairs" class="grid"></div>
+  <main>
+    <section class="card intro">
+      <p>Pairs are learned when both cards of a guess are matched in the game, or when you teach them. A wrong pair
+        makes the helper suggest wrong guesses, so delete anything that doesn't belong together.</p>
+      <div class="actions">
+        <button id="export">Export…</button>
+        <input type="file" id="import" accept="application/json,.json" class="sr-only">
+        <label class="btn" for="import">Import…</label>
+        <span class="spacer"></span>
+        <button id="clearNon" class="danger">Clear non-pairs</button>
+        <button id="clearAll" class="danger">Delete everything</button>
+      </div>
+      <div id="msg" class="note" role="status" aria-live="polite" hidden></div>
+    </section>
 
-  <h2>Known non-pairs <span id="nonCount" class="muted"></span></h2>
-  <details>
-    <summary>Show</summary>
-    <div id="nonpairs" class="grid"></div>
-  </details>
+    <section aria-labelledby="h-pairs">
+      <div class="section-head">
+        <h2 id="h-pairs">Learned pairs <span id="pairCount" class="chip"></span></h2>
+        <label class="sort">Sort
+          <select id="sort">
+            <option value="updated">Recently seen</option>
+            <option value="times">Times seen</option>
+            <option value="created">Oldest first</option>
+          </select>
+        </label>
+      </div>
+      <div id="pairs" class="grid" aria-busy="true"><p class="muted"><span class="spinner" aria-hidden="true"></span> Loading…</p></div>
+    </section>
+
+    <section aria-labelledby="h-non">
+      <details>
+        <summary><h2 id="h-non">Known non-pairs <span id="nonCount" class="chip"></span></h2></summary>
+        <p class="muted">Cards that were guessed together and did not match. They stop the helper from suggesting the same wrong guess again.</p>
+        <div id="nonpairs" class="grid"></div>
+      </details>
+    </section>
+  </main>
+
+  <dialog id="confirm" aria-labelledby="confirmTitle" aria-describedby="confirmText">
+    <form method="dialog">
+      <h2 id="confirmTitle"></h2>
+      <p id="confirmText"></p>
+      <div class="actions">
+        <button value="cancel" autofocus>Cancel</button>
+        <button value="ok" id="confirmOk" class="danger solid"></button>
+      </div>
+    </form>
+  </dialog>
 
   <script src="../src/settings.js"></script>
   <script src="../src/hash.js"></script>

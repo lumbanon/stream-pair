@@ -39,6 +39,7 @@
     // UI
     showPanel: true,
     autoContinue: false,     // host screen: press the game's Continue after each level
+    theme: 'system',         // extension pages: 'system' | 'light' | 'dark'
     debug: false,
   });
 

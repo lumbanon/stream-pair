@@ -1,10 +1,10 @@
-// AUTOPLAY-TEST — temporary test helper. Delete this file (and the lines
-// marked AUTOPLAY-TEST elsewhere) to remove it completely.
+// Auto-play (optional). This file and the lines marked AUTOPLAY-TEST elsewhere
+// make up the whole feature; `node store/build.mjs --no-autoplay` builds the
+// extension without them.
 //
-// Lets the helper play YOUR OWN hosted game, so it can advance through levels
-// and learn their pair patterns. Guesses are sent as chat messages from your
-// own Twitch account to your own channel (they show up in Chatterino like any
-// message).
+// Plays YOUR OWN hosted game: guesses are sent as chat messages from your own
+// Twitch account to your own channel, so the game moves through the levels by
+// itself.
 //
 // Safeguards, enforced in code:
 //  - off by default; must be switched on in the popup
@@ -14,6 +14,8 @@
 //    token owner's own channel, never any other
 //  - only messages of the form "<number> <number>" can be sent
 //  - at least 0.9 s between messages, whatever the interval setting
+//  - only the service worker uses the token; the content script on the game
+//    page keeps just "on/off" and the interval
 //
 // One file, three contexts:
 //  - service worker (importScripts): Twitch chat connection + token check
@@ -35,7 +37,9 @@
   // longer block auto-play (a solved card drawn differently, a misread tile).
   const BUSY_MAX_MS = 12000;
   const isWorker = typeof document === 'undefined' && typeof importScripts === 'function';
-  const isPopup = !isWorker && location.protocol === 'chrome-extension:' && !!document.getElementById('autoplay');
+  // (chrome.__preview: the store/preview pages, which show the popup in an ordinary tab)
+  const extensionPage = !isWorker && (location.protocol === 'chrome-extension:' || !!(globalThis.chrome && chrome.__preview));
+  const isPopup = extensionPage && !!document.getElementById('autoplay');
   const isContent = !isWorker && !isPopup && location.protocol === 'https:';
 
   const loadCfg = async () => ({ enabled: false, intervalSec: 5, token: '', login: '', ...((await chrome.storage.local.get(KEY))[KEY] || {}) });
@@ -45,24 +49,38 @@
     return cfg;
   };
   const cleanToken = (t) => String(t || '').trim().replace(/^oauth:/i, '');
+  // Both end up in IRC commands: anything else (a line break, a space) is refused.
+  const TOKEN_RE = /^[a-z0-9]{20,64}$/i;
+  const LOGIN_RE = /^[a-z0-9_]{1,25}$/;
 
   // ------------------------------------------------------------------ worker
   if (isWorker) {
     /** Ask Twitch who owns the token and what it may do. */
     async function validate(token) {
-      const r = await fetch('https://id.twitch.tv/oauth2/validate', { headers: { Authorization: `OAuth ${cleanToken(token)}` } });
-      if (r.status === 401) return { ok: false, error: 'Twitch says this token is invalid or expired.' };
-      if (!r.ok) return { ok: false, error: `Twitch validate failed (${r.status}).` };
-      const j = await r.json();
-      const scopes = j.scopes || [];
+      const t = cleanToken(token);
+      if (!TOKEN_RE.test(t)) return { ok: false, error: 'That doesn\'t look like a Twitch access token (letters and digits only).' };
+      let r;
+      try {
+        r = await fetch('https://id.twitch.tv/oauth2/validate', { headers: { Authorization: `OAuth ${t}` }, signal: AbortSignal.timeout(10000) });
+      } catch (e) {
+        return { ok: false, error: e && e.name === 'TimeoutError' ? 'Twitch did not answer in time. Check your connection and try again.' : 'Could not reach Twitch. Check your connection and try again.' };
+      }
+      if (r.status === 401) return { ok: false, error: 'Twitch says this token is invalid or has expired. Create a new one.' };
+      if (r.status === 429) return { ok: false, error: 'Twitch is limiting requests right now. Wait a minute and try again.' };
+      if (!r.ok) return { ok: false, error: `Twitch could not check the token (error ${r.status}). Try again later.` };
+      const j = await r.json().catch(() => ({}));
+      const scopes = Array.isArray(j.scopes) ? j.scopes : [];
       const missing = ['chat:read', 'chat:edit'].filter((s) => !scopes.includes(s));
-      if (missing.length) return { ok: false, error: `Token is missing scope(s): ${missing.join(', ')}` };
-      return { ok: true, login: String(j.login || '').toLowerCase(), expiresIn: j.expires_in };
+      if (missing.length) return { ok: false, error: `This token can't use chat. It is missing: ${missing.join(', ')}.` };
+      const login = String(j.login || '').toLowerCase();
+      if (!LOGIN_RE.test(login)) return { ok: false, error: 'Twitch did not say which account this token belongs to.' };
+      return { ok: true, login, expiresIn: j.expires_in };
     }
 
     // Minimal Twitch IRC-over-WebSocket client.
     let ws = null, joined = null, wsLogin = '', lastSentAt = 0;
     function connect(token, login) {
+      if (!TOKEN_RE.test(token) || !LOGIN_RE.test(login)) return Promise.reject(new Error('Saved token is not valid. Save it again.'));
       if (ws && ws.readyState === WebSocket.OPEN && wsLogin === login && joined) return joined;
       if (ws) { try { ws.close(); } catch (e) { /* ignore */ } }
       wsLogin = login;
@@ -110,8 +128,10 @@
       if (!GUESS_RE.test(text)) return { ok: false, error: 'Only "<number> <number>" guesses can be sent.' };
       const from = sender && sender.tab && sender.tab.url ? new URL(sender.tab.url).hostname : '';
       if (!/(^|\.)streampairs\.com$/.test(from)) return { ok: false, error: 'Auto-play only works from the streampairs.com host screen.' };
-      const wait = lastSentAt + MIN_GAP_MS - Date.now();
+      const now = Date.now();
+      const wait = lastSentAt + MIN_GAP_MS - now;
       if (wait > 0) return { ok: false, error: 'Too soon after the previous message.', retryInMs: wait };
+      lastSentAt = now; // taken before any await, so two guesses at once can't both get through
       await connect(cleanToken(cfg.token), cfg.login);
       if (!ws || ws.readyState !== WebSocket.OPEN) return { ok: false, error: 'Twitch chat connection dropped, retrying.' };
       ws.send(`PRIVMSG #${cfg.login} :${text}`);
@@ -121,6 +141,9 @@
 
     chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (!msg || !['autoplay:validate', 'autoplay:say', 'autoplay:test'].includes(msg.type)) return false;
+      if (!sender || sender.id !== chrome.runtime.id) return false;
+      // Checking a token or testing chat is for the popup only, not for a game page.
+      if (msg.type !== 'autoplay:say' && sender.tab) return false;
       const job = msg.type === 'autoplay:validate' ? validate(msg.token)
         : msg.type === 'autoplay:test' ? testConnection()
         : say(String(msg.text || ''), sender);
@@ -134,36 +157,56 @@
   // ------------------------------------------------------------------ popup
   if (isPopup) {
     const $ = (id) => document.getElementById(id);
-    const show = (cfg, note) => {
+    const show = (cfg, note, tone) => {
       $('apEnabled').checked = !!cfg.enabled;
       $('apInterval').value = cfg.intervalSec;
-      $('apStatus').textContent = note || (cfg.login
-        ? `Token OK: posts as ${cfg.login} to #${cfg.login} only.`
-        : 'No token saved. Needs a Twitch token with scopes chat:read and chat:edit.');
+      $('apForget').hidden = !cfg.login;
+      $('apTest').disabled = !cfg.login;
+      const msg = note || (cfg.login
+        ? `Connected as ${cfg.login}. Guesses go to #${cfg.login} only.`
+        : 'Not set up. Paste a Twitch access token for your own account (see Help).');
+      $('apStatus').textContent = msg;
+      $('apStatus').dataset.tone = tone || (note ? '' : cfg.login ? 'ok' : '');
     };
-    loadCfg().then((cfg) => show(cfg));
-    const showLast = (v) => { $('apLast').textContent = v ? `Game tab: ${v}` : 'Game tab: no auto-play status yet (is scanning running on the host screen?)'; };
+    // Not set up yet: open the token box straight away.
+    loadCfg().then((cfg) => { show(cfg); if (!cfg.login) $('apSetup').open = true; });
+    const showLast = (v) => { $('apLast').textContent = v ? `Game tab: ${v}` : ''; };
+    $('apHelp').addEventListener('click', (e) => {
+      e.preventDefault();
+      chrome.tabs.create({ url: chrome.runtime.getURL('welcome/welcome.html#autoplay') });
+    });
     chrome.storage.local.get(NOTE_KEY).then((r) => showLast(r[NOTE_KEY]));
     chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch[NOTE_KEY]) showLast(ch[NOTE_KEY].newValue); });
+    const busy = (btn, on) => { btn.disabled = on; btn.setAttribute('aria-busy', on ? 'true' : 'false'); };
     $('apTest').addEventListener('click', async () => {
-      $('apStatus').textContent = 'Connecting to Twitch chat…';
-      const r = await chrome.runtime.sendMessage({ type: 'autoplay:test' });
-      $('apStatus').textContent = r && r.ok
-        ? `Connected: joined #${r.login}. Nothing was posted.`
-        : `Chat test failed: ${(r && r.error) || 'no answer from the extension (reload it)'}`;
+      busy($('apTest'), true);
+      show(await loadCfg(), 'Connecting to Twitch chat…');
+      let r = null;
+      try { r = await chrome.runtime.sendMessage({ type: 'autoplay:test' }); } catch (e) { r = null; }
+      busy($('apTest'), false);
+      show(await loadCfg(), r && r.ok
+        ? `Chat works: joined #${r.login}. Nothing was posted.`
+        : `Chat test failed: ${(r && r.error) || 'the extension did not answer. Reload it in chrome://extensions.'}`, r && r.ok ? 'ok' : 'error');
     });
     $('apSave').addEventListener('click', async () => {
       const token = cleanToken($('apToken').value);
-      if (!token) { show(await loadCfg(), 'Paste a token first.'); return; }
-      $('apStatus').textContent = 'Checking token with Twitch…';
-      const r = await chrome.runtime.sendMessage({ type: 'autoplay:validate', token });
-      if (!r || !r.ok) { show(await loadCfg(), (r && r.error) || 'Validation failed.'); return; }
+      if (!token) { show(await loadCfg(), 'Paste a token first.', 'error'); return; }
+      busy($('apSave'), true);
+      show(await loadCfg(), 'Checking the token with Twitch…');
+      let r = null;
+      try { r = await chrome.runtime.sendMessage({ type: 'autoplay:validate', token }); } catch (e) { r = null; }
+      busy($('apSave'), false);
+      if (!r || !r.ok) { show(await loadCfg(), (r && r.error) || 'Could not check the token. Try again.', 'error'); return; }
       $('apToken').value = '';
       show(await saveCfg({ token, login: r.login }));
     });
+    $('apForget').addEventListener('click', async () => {
+      await saveCfg({ token: '', login: '', enabled: false });
+      show(await loadCfg(), 'Token removed from this browser. Auto-play is off.', 'ok');
+    });
     $('apEnabled').addEventListener('change', async (e) => {
       const cfg = await loadCfg();
-      if (e.target.checked && !cfg.login) { e.target.checked = false; show(cfg, 'Save a valid token first.'); return; }
+      if (e.target.checked && !cfg.login) { e.target.checked = false; show(cfg, 'Save a valid token first.', 'error'); return; }
       show(await saveCfg({ enabled: e.target.checked }));
     });
     $('apInterval').addEventListener('change', async (e) => {
@@ -207,8 +250,10 @@
     cfg: null, level: '', tried: new Set(), lastSent: 0, lastBusy: 0, busySince: 0, sending: false, backoffUntil: 0, note: '',
     pending: new Map(), attempts: new Map(), resting: new Map(), gap: GAP_MIN, ignored: 0, lastProbe: 0, // host screen
   };
-  loadCfg().then((c) => { st.cfg = c; });
-  chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch[KEY]) st.cfg = { ...st.cfg, ...ch[KEY].newValue }; });
+  // Only the switch and the interval: the token stays out of the game page's process.
+  const publicCfg = (c) => ({ enabled: !!(c && c.enabled && c.login), intervalSec: Number(c && c.intervalSec) || 5 });
+  loadCfg().then((c) => { st.cfg = publicCfg(c); });
+  chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch[KEY]) st.cfg = publicCfg(ch[KEY].newValue); });
 
   const pairKey = (a, b) => (a.i < b.i ? `${a.i}/${b.i}` : `${b.i}/${a.i}`);
   const shuffle = (arr) => { for (let i = arr.length - 1; i > 0; i--) { const j = (Math.random() * (i + 1)) | 0; [arr[i], arr[j]] = [arr[j], arr[i]]; } return arr; };
@@ -332,7 +377,7 @@
         st.gap = Math.min(GAP_MAX, st.gap + 500);
         const n = (st.attempts.get(k) || 0) + 1;
         st.attempts.set(k, n);
-        console.warn('[Stream Pairs Helper] auto-play: no answer to known pair', p.a.num, p.b.num,
+        if (C.S && C.S.debug) console.warn('[Stream Pairs Helper] auto-play: no answer to known pair', p.a.num, p.b.num,
           `(try ${n}; states ${p.a.state}/${p.b.state}${p.a.moving || p.b.moving ? ', moving' : ''})`);
         if (p.a.state === 'matched' || p.b.state === 'matched') continue;
         if (n < MAX_ATTEMPTS) st.tried.delete(k); // send it again

@@ -1,119 +1,152 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <title>Stream Pairs Helper</title>
+  <script src="../ui/theme.js"></script>
+  <link rel="stylesheet" href="../ui/theme.css">
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
-  <header>
-    <strong>Stream Pairs Helper</strong>
-    <span id="learned" class="muted">0 pairs learned</span>
+  <header class="top">
+    <img src="../icons/icon32.png" alt="" width="20" height="20">
+    <h1>Stream Pairs Helper</h1>
+    <span id="learned" class="chip" title="Pairs in your pair database">…</span>
   </header>
 
-  <div id="status" class="status muted">…</div>
+  <main>
+    <div id="status" class="note status" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span> Loading…</div>
 
-  <section>
-    <h2>Board area</h2>
-    <div class="row">
-      <button id="select" class="primary">Select Board Area</button>
-      <button id="show">Show Area</button>
-      <button id="reset">Reset Area</button>
-    </div>
-  </section>
+    <section class="block" aria-labelledby="h-board">
+      <h2 id="h-board">Board</h2>
+      <div class="row">
+        <button id="select" class="primary">Select board area</button>
+        <button id="start">Start</button>
+        <button id="stop">Stop</button>
+      </div>
+      <div class="row">
+        <button id="newLevel" class="small" title="Forget this level's cards and start over">New level</button>
+        <button id="show" class="small" title="Show the saved board area on the page">Show area</button>
+        <button id="reset" class="small" title="Forget the saved board area for this site">Reset area</button>
+      </div>
+    </section>
 
-  <section>
-    <h2>Scan</h2>
-    <div class="row">
-      <button id="start">Start</button>
-      <button id="stop">Stop</button>
-      <button id="newLevel">New Level</button>
-    </div>
-    <div class="row">
-      <button id="teach">Teach mode</button>
-      <button id="edit">Edit numbers</button>
-      <label class="chk"><input type="checkbox" id="showPanel"> Floating panel</label>
-      <label class="chk"><input type="checkbox" id="debug"> Debug</label>
-    </div>
-    <div class="row">
-      <label class="chk"><input type="checkbox" id="autoContinue"> Auto-continue to the next level (streampairs.com host screen)</label>
-    </div>
-  </section>
+    <section class="block" aria-labelledby="h-pairs">
+      <h2 id="h-pairs">Ready to type</h2>
+      <div id="pairs" class="list" aria-live="polite"></div>
+      <h3>Half-known</h3>
+      <div id="half" class="list"></div>
+    </section>
 
-  <section>
-    <h2>Grid</h2>
-    <div class="row">
-      <label class="chk"><input type="checkbox" id="autoGrid"> Auto-detect</label>
-      <label>Rows <input type="number" id="rows" min="1" max="20"></label>
-      <label>Cols <input type="number" id="cols" min="1" max="20"></label>
-      <button id="regrid" title="Rebuild grid on the next frame">Re-detect</button>
-    </div>
-    <div class="row">
-      <label class="chk"><input type="checkbox" id="ocrEnabled"> Read tile numbers (OCR)</label>
-    </div>
-  </section>
+    <!-- AUTOPLAY-TEST: remove this section with src/autoplay.js -->
+    <section id="autoplay" class="block" aria-labelledby="h-ap">
+      <h2 id="h-ap">Auto-play <span class="chip">your own game only</span></h2>
+      <div class="row">
+        <label class="chk"><input type="checkbox" id="apEnabled"> Play my streampairs.com host screen</label>
+        <label class="num">every <input type="number" id="apInterval" min="2" max="60" aria-label="Seconds between guesses"> s</label>
+      </div>
+      <div id="apStatus" class="small-note" role="status" aria-live="polite"></div>
+      <div id="apLast" class="muted small-note"></div>
+      <details id="apSetup">
+        <summary>Twitch token</summary>
+        <p class="muted hint">Guesses are posted from your own Twitch account, in your own channel only. Paste an
+          access token with the <code>chat:read</code> and <code>chat:edit</code> scopes. It stays in this browser and is
+          only ever sent to Twitch. <a href="#" id="apHelp">How to get one</a></p>
+        <div class="row">
+          <input type="password" id="apToken" placeholder="Paste token" autocomplete="off" spellcheck="false" aria-label="Twitch access token">
+          <button id="apSave">Save</button>
+        </div>
+        <div class="row">
+          <button id="apTest" class="small">Test chat</button>
+          <button id="apForget" class="small danger" hidden>Remove token</button>
+        </div>
+        <p class="muted hint">On the host screen the board is read from the page, so guesses go out as fast as the
+          game answers (about one a second). The interval only applies when the board is read from the video.</p>
+      </details>
+    </section>
 
-  <section>
-    <h2>Matching</h2>
-    <div class="row">
-      <label>Mode
-        <select id="mode">
-          <option value="auto">Auto (try both)</option>
-          <option value="identical">Identical</option>
-          <option value="complement">Complement</option>
-        </select>
-      </label>
-      <label>Hash
-        <select id="hashType">
-          <option value="dhash">dHash</option>
-          <option value="phash">pHash</option>
-        </select>
-      </label>
-    </div>
-    <div class="row slider">
-      <label for="pictureMax">Picture distance ≤ <b id="pictureMaxV"></b> <span class="muted">(shift-tolerant; main identical test)</span></label>
-      <input type="range" id="pictureMax" min="10" max="60" step="1">
-    </div>
-    <div class="row slider">
-      <label for="hashThreshold">Hash distance ≤ <b id="hashThresholdV"></b> <span class="muted">(only for pairs saved by older versions)</span></label>
-      <input type="range" id="hashThreshold" min="0" max="20" step="1">
-    </div>
-    <div class="row slider">
-      <label for="histMin">Colour similarity ≥ <b id="histMinV"></b></label>
-      <input type="range" id="histMin" min="0.3" max="1" step="0.05">
-    </div>
-    <div class="row">
-      <label class="chk"><input type="checkbox" id="recordNonPairs"> Record wrong guesses as non-pairs</label>
-    </div>
-  </section>
+    <details class="block settings" id="settingsBox">
+      <summary><h2>Settings</h2></summary>
 
-  <section>
-    <h2>Ready to type</h2>
-    <div id="pairs"></div>
-    <h3>Half-known</h3>
-    <div id="half"></div>
-  </section>
+      <h3>Display</h3>
+      <div class="col">
+        <label class="chk"><input type="checkbox" id="showPanel"> Show the floating pairs panel on the page</label>
+        <label class="chk"><input type="checkbox" id="autoContinue"> Host screen: go on to the next level by itself</label>
+        <label class="sel">Theme
+          <select id="theme">
+            <option value="system">Same as system</option>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </select>
+        </label>
+      </div>
 
-  <!-- AUTOPLAY-TEST: remove this section with src/autoplay.js -->
-  <section id="autoplay">
-    <h2>Test auto-play (your own game only)</h2>
-    <div class="row">
-      <input type="password" id="apToken" placeholder="Twitch token (chat:read chat:edit)" autocomplete="off">
-      <button id="apSave">Save token</button>
-      <button id="apTest">Test chat</button>
-    </div>
-    <div id="apStatus" class="muted"></div>
-    <div id="apLast" class="muted"></div>
-    <div class="row">
-      <label class="chk"><input type="checkbox" id="apEnabled"> Auto-play on my streampairs.com host screen</label>
-      <label>every <input type="number" id="apInterval" min="2" max="60"> s</label>
-    </div>
-    <div class="muted">On the streampairs.com host screen the board is read from the page, so guesses go out as
-      fast as the game answers (known pairs about every 1.6 s). The interval only applies when the board is read from pixels.</div>
-  </section>
+      <h3>Fix mistakes</h3>
+      <div class="row">
+        <button id="teach" class="small" title="Click the two cards of a pair on the page to save it">Teach a pair</button>
+        <button id="edit" class="small" title="Click a card on the page to correct its number">Correct a number</button>
+      </div>
+
+      <h3>Grid</h3>
+      <div class="row">
+        <label class="chk"><input type="checkbox" id="autoGrid"> Find rows and columns by itself</label>
+      </div>
+      <div class="row">
+        <label class="num">Rows <input type="number" id="rows" min="1" max="20"></label>
+        <label class="num">Columns <input type="number" id="cols" min="1" max="20"></label>
+        <button id="regrid" class="small" title="Find the grid again on the next frame">Find again</button>
+      </div>
+      <div class="row">
+        <label class="chk"><input type="checkbox" id="ocrEnabled"> Read card numbers (OCR)</label>
+      </div>
+
+      <details class="advanced">
+        <summary>Advanced matching</summary>
+        <div class="row">
+          <label class="sel">Pairs are
+            <select id="mode">
+              <option value="auto">Found by itself</option>
+              <option value="identical">Identical pictures</option>
+              <option value="complement">Pictures that belong together</option>
+            </select>
+          </label>
+          <label class="sel">Hash
+            <select id="hashType">
+              <option value="dhash">dHash</option>
+              <option value="phash">pHash</option>
+            </select>
+          </label>
+        </div>
+        <div class="slider">
+          <label for="pictureMax">Picture distance ≤ <b id="pictureMaxV"></b></label>
+          <input type="range" id="pictureMax" min="10" max="60" step="1" aria-describedby="pictureMaxH">
+          <span id="pictureMaxH" class="muted">Main test for identical pictures. Lower is stricter.</span>
+        </div>
+        <div class="slider">
+          <label for="hashThreshold">Hash distance ≤ <b id="hashThresholdV"></b></label>
+          <input type="range" id="hashThreshold" min="0" max="20" step="1" aria-describedby="hashThresholdH">
+          <span id="hashThresholdH" class="muted">Only for pairs saved by older versions.</span>
+        </div>
+        <div class="slider">
+          <label for="histMin">Colour similarity ≥ <b id="histMinV"></b></label>
+          <input type="range" id="histMin" min="0.3" max="1" step="0.05">
+        </div>
+        <div class="row">
+          <label class="chk"><input type="checkbox" id="recordNonPairs"> Remember wrong guesses as non-pairs</label>
+        </div>
+        <div class="row">
+          <label class="chk"><input type="checkbox" id="debug"> Debug panel</label>
+          <button id="resetSettings" class="small">Restore default settings</button>
+        </div>
+      </details>
+    </details>
+  </main>
 
   <footer>
-    <a href="#" id="gallery">Pair database (gallery, export/import)</a>
+    <a href="#" id="gallery">Pair database</a>
+    <a href="#" id="help">Help</a>
+    <a href="#" id="privacy">Privacy</a>
+    <span id="version" class="muted"></span>
   </footer>
 
   <script src="../src/settings.js"></script>

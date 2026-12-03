@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Preview: the popup</title>
+  <!-- Store screenshot 2: the real popup (in a frame, with sample data) next to a short explanation. -->
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; width: 1280px; height: 800px; overflow: hidden; font: 16px/1.5 "Segoe UI", system-ui, sans-serif;
+      color: #e9eaf0; background: radial-gradient(circle at 20% 20%, #2b2560, #12131a 70%); display: flex; align-items: center; }
+    .text { width: 600px; padding: 0 40px 0 90px; }
+    .text img { width: 72px; height: 72px; }
+    h1 { font-size: 38px; line-height: 1.15; margin: 18px 0 14px; color: #fff; }
+    ul { padding: 0; margin: 0; list-style: none; }
+    li { margin: 14px 0; padding-left: 34px; position: relative; color: #c9ccdc; }
+    li::before { content: ""; position: absolute; left: 0; top: 4px; width: 20px; height: 20px; border-radius: 6px;
+      background: linear-gradient(135deg, #22d3ee, #f472b6); }
+    li b { color: #fff; }
+    .frame { width: 368px; height: 742px; border: 0; border-radius: 10px; box-shadow: 0 20px 60px rgba(0,0,0,.55), 0 0 0 1px rgba(255,255,255,.08);
+      transform: scale(1.0); background: #12131a; }
+    .right { flex: 1; display: flex; justify-content: center; }
+  </style>
+</head>
+<body>
+  <div class="text">
+    <img src="/chrome-extension/icons/icon128.png" alt="">
+    <h1>The pairs you can guess, one click away</h1>
+    <ul>
+      <li><b>Ready to type:</b> every pair whose two cards have been seen, with a Copy button.</li>
+      <li><b>Learns pictures that belong together</b>, like a ball and a goal, and remembers them for later games.</li>
+      <li><b>Hosting?</b> On your own streampairs.com host screen, optional auto-play types the guesses in your own channel.</li>
+      <li><b>Private:</b> runs on your computer. No account, no tracking.</li>
+    </ul>
+  </div>
+  <div class="right">
+    <iframe class="frame" title="Popup" src="page.html?page=popup/popup.html&amp;scenario=running&amp;theme=dark"></iframe>
+  </div>
+</body>
+</html>
