@@ -1,4 +1,5 @@
-// Draws the extension icons (chrome-extension/icons/icon{16,32,48,128}.png):
+// Draws the extension icons (chrome-extension/icons/icon{16,32,48,128}.png) and the
+// Edge Add-ons store logo (store/assets/edge-logo-300x300.png):
 // a navy rounded square with two tilted cards, cyan and pink.
 //
 //   node store/make-icons.mjs
@@ -116,4 +117,9 @@ if (isMain) {
     fs.writeFileSync(file, png(size, size, drawIcon(size, opt)));
     console.log(`wrote ${path.relative(process.cwd(), file)}`);
   }
+  // Store logo for Microsoft Edge Add-ons (300 x 300).
+  const logo = path.resolve(here, 'assets', 'edge-logo-300x300.png');
+  fs.mkdirSync(path.dirname(logo), { recursive: true });
+  fs.writeFileSync(logo, png(300, 300, drawIcon(300, { pad: 20, tilt: 8 })));
+  console.log(`wrote ${path.relative(process.cwd(), logo)}`);
 }

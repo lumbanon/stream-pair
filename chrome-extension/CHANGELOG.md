@@ -8,6 +8,7 @@ the version in `manifest.json` must have an entry here, or `node store/build.mjs
 First version for the Chrome Web Store.
 
 ### Added
+- Published for Microsoft Edge (Edge Add-ons store); Chrome users install the release zip from GitHub.
 - Welcome and help page, opened once after installing: getting started, user guide, auto-play setup, FAQ,
   troubleshooting, privacy summary and support. Linked from the popup and the pair database.
 - Light and dark themes for the popup, the pair database and the help page. They follow the system, or the

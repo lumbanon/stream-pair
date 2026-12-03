@@ -317,9 +317,23 @@ not the game's card art). `node store/preview/shoot.mjs` renders the store scree
 the promo tile, and a check image of every popup state into `store/assets/` with headless
 Chrome and a temporary profile.
 
-**Icons.** `node store/make-icons.mjs` draws `icons/icon{16,32,48,128}.png`.
+**Icons.** `node store/make-icons.mjs` draws `icons/icon{16,32,48,128}.png` and the 300×300
+Edge store logo.
 
-## Publishing to the Chrome Web Store
+**Smoke test in a real browser.** `node store/smoke-test.mjs` loads the built package
+(`store/dist/package`) into headless Microsoft Edge with a throwaway profile and checks
+the service worker, welcome page, popup, pair database, help page and the content script
+on streampairs.com. (Branded Chrome 137+ no longer accepts `--load-extension`, so Edge is
+used.)
+
+## Publishing
+
+The extension is published on **Microsoft Edge Add-ons** (what to enter: `store/EDGE_LISTING.md`).
+Chrome users download the zip from the GitHub release and use **Load unpacked**
+(`docs/USER_GUIDE.md`). `store/LISTING.md` has the Chrome Web Store answers, if that is
+wanted later.
+
+### Building the package
 
 ```
 node store/build.mjs
