@@ -145,10 +145,7 @@ streampairs.com host screen.
 https://github.com/lumbanon/stream-pair/blob/main/chrome-extension/PRIVACY_POLICY.md
 ```
 
-This link only works once `chrome-extension/PRIVACY_POLICY.md` is on the `main` branch.
-Until then, use
-`https://github.com/lumbanon/stream-pair/blob/feature/chrome-extension/chrome-extension/PRIVACY_POLICY.md`
-(after pushing the branch). The help page inside the extension links to the `main` address.
+The help page inside the extension links to the same address.
 
 ## 4. Distribution tab
 
