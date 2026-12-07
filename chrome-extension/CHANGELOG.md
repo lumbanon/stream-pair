@@ -3,9 +3,9 @@
 All notable changes to Stream Pairs Helper. Versions follow [semantic versioning](https://semver.org):
 the version in `manifest.json` must have an entry here, or `node store/build.mjs` stops.
 
-## [1.0.0] - Unreleased
+## [1.0.0] - 2026-12-03
 
-First version for the Chrome Web Store.
+First release: on Microsoft Edge Add-ons, and as a GitHub release for Chrome.
 
 ### Added
 - Published for Microsoft Edge (Edge Add-ons store); Chrome users install the release zip from GitHub.

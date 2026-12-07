@@ -26,7 +26,7 @@ up to date by itself.
 **Google Chrome (from GitHub):**
 1. Go to <https://github.com/lumbanon/stream-pair/releases/latest> and download
    `stream-pairs-helper-<version>.zip` under **Assets**.
-2. Unzip it into a folder you will keep (for example `DocumentsStream Pairs Helper`).
+2. Unzip it into a folder you will keep (for example `Documents/Stream Pairs Helper`).
    Chrome loads the extension from that folder, so don't delete or move it.
 3. Open `chrome://extensions` and switch on **Developer mode** (top right).
 4. Click **Load unpacked** and choose the unzipped folder (the one with `manifest.json` in it).

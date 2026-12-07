@@ -357,7 +357,8 @@ stops with an error if any `AUTOPLAY-TEST` hook it removes has changed, so auto-
 can't end up in it by accident.
 
 What to paste into the store dashboard (description, permission reasons, privacy
-answers, test instructions) is in `store/LISTING.md`. The privacy policy is
+answers, test instructions) is in `store/EDGE_LISTING.md` (Edge Add-ons) and
+`store/LISTING.md` (Chrome Web Store). The privacy policy is
 [PRIVACY_POLICY.md](PRIVACY_POLICY.md).
 
 **Releasing a new version**
